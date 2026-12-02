@@ -1,0 +1,36 @@
+MAIL MANAGER SETUP
+
+What it is
+One app that generates the addresses, reads your catch all inbox, and shows each address with its Sony emails, code and status.
+
+Step 1. Get a database address from Neon
+Open your Neon project (or create one), click Connect, and copy the connection string. It starts with postgresql://
+
+Step 2. Put the code on GitHub
+Create a new PRIVATE repository, for example mail-manager, and upload everything in this folder. Do not upload a real secrets file. The .gitignore already skips secrets.toml.
+
+Step 3. Deploy on Streamlit Community Cloud
+1. Click Create app, choose the repository, branch main, and main file app.py.
+2. Open Advanced settings and paste the Secrets from .streamlit/secrets.toml.example, with your real values:
+   APP_PASSWORD  a long password for signing in to this app
+   DATABASE_URL  the Neon string from step 1
+   MAIL_DOMAIN   moskiventures.org
+   IMAP_HOST     mail.privateemail.com
+   IMAP_USER     inbox@moskiventures.org
+   IMAP_PASSWORD the password of that mailbox
+   IMAP_FOLDERS  INBOX,Spam,Junk
+3. Deploy.
+
+Step 4. Check the mailbox settings
+Confirm the IMAP server name and port (993 with SSL) on Namecheap's Private Email client setup page. If sign in fails, the app shows the reason at the top of the page.
+
+Using it
+Generate tab: make a batch, copy the list or download the CSV. Every address is saved.
+Addresses tab: filter by status or label, change the status of one address or many, and open an address to see its mail.
+All mail tab: every message newest first, with the code on top. Mail found in the spam folder is marked with the folder name.
+Press Check for new mail to fetch the latest. It also checks when you open the app.
+
+Good to know
+The app reads mail without marking it as read in your inbox.
+Mail sent to an address you never generated is still saved, and the address is added to the list.
+The very first check reads only the newest 500 messages, and each check reads up to 300 per folder. Press the button again to continue.
