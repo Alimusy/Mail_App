@@ -60,3 +60,9 @@ def test_old_database_gets_new_columns(tmp_path):
     con.commit(); con.close()
     s = make_session_factory(f"sqlite:///{path}")()
     assert backfill(s, 6) == 1  # columns were added and the old row now has a timer
+
+
+def test_migrate_is_safe_to_run_again(tmp_path):
+    from core.db import migrate
+    f = make_session_factory(f"sqlite:///{tmp_path/'x.db'}")
+    migrate(f.kw["bind"]); migrate(f.kw["bind"])  # no error when columns already exist

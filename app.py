@@ -9,7 +9,7 @@ import streamlit as st
 from sqlalchemy import func
 
 from core.db import (STATUSES, Address, Message, get_meta, make_session_factory,
-                     set_meta, storage_info, utcnow)
+                     migrate, set_meta, storage_info, utcnow)
 from core.gen import generate
 from core.imap_sync import sync
 from core.lifecycle import COOLING, advance, aware, backfill, days_left, progress, set_status
@@ -40,9 +40,23 @@ DATABASE_URL = cfg("DATABASE_URL", "sqlite:///mails.db")
 MONTHS = int(cfg("COOLDOWN_MONTHS", "6") or 6)
 
 
+SCHEMA_VERSION = 2  # bump whenever columns are added, so a cached connection is rebuilt
+
+
 @st.cache_resource
+def _factory(url, version):
+    return make_session_factory(url)
+
+
 def factory():
-    return make_session_factory(DATABASE_URL)
+    return _factory(DATABASE_URL, SCHEMA_VERSION)
+
+
+@st.cache_resource
+def _migrated(version):
+    # Runs once per schema version even if the connection above was cached by older code.
+    migrate(factory().kw["bind"])
+    return True
 
 
 def local(dt, fmt="%d %b %Y %H:%M"):
@@ -73,6 +87,7 @@ if not st.session_state.get("ok"):
                 st.error("Wrong password.")
     st.stop()
 
+_migrated(SCHEMA_VERSION)
 S = factory()()
 
 # Timer housekeeping on every load: give old delivered rows a timer, then

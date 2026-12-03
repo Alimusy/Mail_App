@@ -54,7 +54,7 @@ def make_session_factory(url: str):
     args = {"check_same_thread": False} if url.startswith("sqlite") else {}
     engine = create_engine(url, pool_pre_ping=True, connect_args=args)
     Base.metadata.create_all(engine)
-    _add_missing_columns(engine)
+    migrate(engine)
     return sessionmaker(bind=engine, expire_on_commit=False)
 
 
@@ -76,7 +76,7 @@ def set_meta(s, key, value):
 _NEW_COLUMNS = {"addresses": {"delivered_at": "TIMESTAMP", "cool_until": "TIMESTAMP"}}
 
 
-def _add_missing_columns(engine):
+def migrate(engine):
     pg = engine.dialect.name == "postgresql"
     insp = inspect(engine)
     with engine.begin() as conn:
