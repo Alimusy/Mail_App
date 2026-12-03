@@ -14,10 +14,10 @@ from core.gen import generate
 from core.imap_sync import sync
 from core.lifecycle import COOLING, advance, aware, backfill, days_left, progress, set_status
 
-st.set_page_config(page_title="Mail Manager", page_icon="📬", layout="wide")
+st.set_page_config(page_title="Mail Manager", layout="wide")
 LAGOS = ZoneInfo("Africa/Lagos")
-NICE = {"available": "🟢 available", "delivered": "🔵 delivered", "cooling": "🔵 cooling",
-        "pending_deactivation": "🟠 pending deactivation"}
+NICE = {"available": "available", "delivered": "delivered", "cooling": "cooling",
+        "pending_deactivation": "pending deactivation"}
 FREE_DB_BYTES = 1024 ** 3  # Neon free plan: 1 GB per project
 
 
@@ -76,7 +76,7 @@ if not APP_PASSWORD:
     st.stop()
 
 if not st.session_state.get("ok"):
-    st.title("📬 Mail Manager")
+    st.title("Mail Manager")
     with st.form("login"):
         pw = st.text_input("Password", type="password")
         if st.form_submit_button("Sign in", type="primary"):
@@ -97,7 +97,7 @@ if not st.session_state.get("backfilled"):
     st.session_state.backfilled = True
 moved = advance(S)
 if moved:
-    st.toast(f"⏰ {moved} address(es) finished their {MONTHS} month cooldown and need deactivating.")
+    st.toast(f"{moved} address(es) finished their {MONTHS} month cooldown and need deactivating.")
 
 
 # ---------- mail sync ----------
@@ -122,14 +122,14 @@ def sync_and_report(session):
     else:
         st.session_state.pop("sync_err", None)
         if n:
-            st.toast(f"📨 {n} new message(s)")
+            st.toast(f"{n} new message(s)")
     return n
 
 
 with st.sidebar:
-    st.header("📬 Mail Manager")
+    st.header("Mail Manager")
     st.caption(DOMAIN)
-    if st.button("🔄 Check for new mail", use_container_width=True, type="primary"):
+    if st.button("Check for new mail", use_container_width=True, type="primary"):
         with st.spinner("Checking the inbox"):
             sync_and_report(S)
     auto = st.toggle("Check automatically every minute", value=st.session_state.get("auto", True), key="auto")
@@ -168,14 +168,14 @@ due_soon = (S.query(func.count(Address.id))
             .filter(Address.status.in_(COOLING), Address.cool_until <= due_soon_cut).scalar())
 
 m = st.columns(4)
-m[0].metric("🟢 Available", summary.get("available", 0))
-m[1].metric("🔵 Cooling down", summary.get("delivered", 0) + summary.get("cooling", 0),
+m[0].metric("Available", summary.get("available", 0))
+m[1].metric("Cooling down", summary.get("delivered", 0) + summary.get("cooling", 0),
             f"{due_soon} end within 14 days" if due_soon else None, delta_color="off")
-m[2].metric("🟠 Deactivate now", summary.get("pending_deactivation", 0))
-m[3].metric("📨 Mails today", mails_today)
+m[2].metric("Deactivate now", summary.get("pending_deactivation", 0))
+m[3].metric("Mails today", mails_today)
 
 tab_today, tab_mail, tab_addr, tab_gen, tab_store = st.tabs(
-    ["🏠 Today", "📨 All mail", "📇 Addresses", "✨ Generate", "🗄️ Storage"])
+    ["Today", "All mail", "Addresses", "Generate", "Storage"])
 
 # ---------- today ----------
 
@@ -193,13 +193,13 @@ with tab_today:
         if nxt:
             st.code(nxt.email, language=None)
             st.caption(f"{nq.count()} available{' for ' + pick_label if pick_label != 'any' else ''}. Copy it, create the PSN account, then mark it.")
-            if st.button("✅ Mark delivered and start the timer", type="primary", key="use_next"):
+            if st.button("Mark delivered and start the timer", type="primary", key="use_next"):
                 set_status(nxt, "delivered", MONTHS)
                 S.commit()
                 st.toast(f"{nxt.email} delivered. Free again on {day(nxt.cool_until)} after deactivation.")
                 st.rerun()
         else:
-            st.info("No available addresses. Generate a batch in the ✨ Generate tab.")
+            st.info("No available addresses. Generate a batch in the Generate tab.")
 
         st.subheader("Latest codes")
         codes = (S.query(Message).filter(Message.code != "")
@@ -211,7 +211,7 @@ with tab_today:
             st.code(c.code, language=None)
 
     with right:
-        st.subheader("🟠 Deactivate on PSN")
+        st.subheader("Deactivate on PSN")
         pend = (S.query(Address).filter(Address.status == "pending_deactivation")
                 .order_by(Address.cool_until).all())
         if not pend:
@@ -220,7 +220,7 @@ with tab_today:
             with st.container(border=True):
                 c1, c2 = st.columns([3, 1.4])
                 c1.markdown(f"**{a.email}**  \n{a.label or 'no label'} · used {day(a.delivered_at)}")
-                if c2.button("Done ✓", key=f"deact_{a.id}", help="I deactivated it on PSN. Put it back in the pool."):
+                if c2.button("Done", key=f"deact_{a.id}", help="I deactivated it on PSN. Put it back in the pool."):
                     set_status(a, "available", MONTHS)
                     S.commit()
                     st.toast(f"{a.email} is available again.")
@@ -260,9 +260,9 @@ with tab_mail:
     for msg in rows:
         head = f"{local(msg.received_at, '%d %b %H:%M')} · {msg.to_addr} · {msg.subject or '(no subject)'}"
         if msg.code:
-            head = f"🔑 {msg.code} · " + head
+            head = f"Code {msg.code} · " + head
         if msg.folder.lower() != "inbox":
-            head += f"  ⚠️ {msg.folder}"
+            head += f"  [{msg.folder}]"
         with st.expander(head):
             st.caption(f"From {msg.from_addr}")
             if msg.code:
@@ -308,7 +308,7 @@ with tab_addr:
                 "Mails": st.column_config.NumberColumn(width="small"),
             })
         st.caption(f"{atotal} matching. Showing the newest {len(addrs)}.")
-        if st.button("💾 Save changes", type="primary"):
+        if st.button("Save changes", type="primary"):
             by_id = {a.id: a for a in addrs}
             changed = 0
             for (_, old), (_, new) in zip(df.iterrows(), edited.iterrows()):
@@ -352,13 +352,13 @@ with tab_addr:
             if not msgs:
                 st.caption("No mail for this address yet.")
             for msg in msgs:
-                with st.expander(f"{'🔑 ' + msg.code + ' · ' if msg.code else ''}{local(msg.received_at, '%d %b %H:%M')} · {msg.subject or '(no subject)'}"):
+                with st.expander(f"{'Code ' + msg.code + ' · ' if msg.code else ''}{local(msg.received_at, '%d %b %H:%M')} · {msg.subject or '(no subject)'}"):
                     st.caption(f"From {msg.from_addr}")
                     if msg.code:
                         st.code(msg.code, language=None)
                     st.text(msg.text[:5000])
     else:
-        st.info("No addresses yet. Use the ✨ Generate tab.")
+        st.info("No addresses yet. Use the Generate tab.")
 
 # ---------- generate ----------
 
@@ -371,7 +371,7 @@ with tab_gen:
         g3, g4 = st.columns(2)
         prefix = g3.text_input("Prefix (optional)", placeholder="fc26")
         label = g4.text_input("Game or area label", placeholder="EA FC 26")
-        go = st.form_submit_button("✨ Generate addresses", type="primary")
+        go = st.form_submit_button("Generate addresses", type="primary")
     if go:
         made = generate(S, count, DOMAIN, prefix, label, length)
         st.session_state.last_batch = made
@@ -382,7 +382,7 @@ with tab_gen:
         st.success(f"{len(batch)} addresses created and saved.")
         st.code("\n".join(batch), language=None)
         csv = "email,label,status\n" + "\n".join(f"{e},{st.session_state.get('last_label', '')},available" for e in batch)
-        st.download_button("⬇️ Download CSV", csv, file_name="addresses.csv", mime="text/csv")
+        st.download_button("Download CSV", csv, file_name="addresses.csv", mime="text/csv")
 
 # ---------- storage ----------
 
@@ -414,7 +414,7 @@ with tab_store:
         old_q = old_q.filter(Message.code == "")
     n_old = old_q.count()
     st.caption(f"{n_old:,} saved emails match. This only removes the app's copy, not the email in your inbox.")
-    if st.button(f"🧹 Delete {n_old:,} old emails", disabled=n_old == 0):
+    if st.button(f"Delete {n_old:,} old emails", disabled=n_old == 0):
         old_q.delete(synchronize_session=False)
         S.commit()
         st.toast(f"Deleted {n_old:,} old emails.")
