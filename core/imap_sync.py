@@ -49,7 +49,7 @@ def _sync_folder(conn, s, folder, domain, mailbox) -> int:
             key = p["message_id"] or f"{folder}:{validity}:{uid}"
             exists = s.query(Message.id).filter(Message.msgkey == key).first()
             if not exists:
-                if not s.query(Address.id).filter(Address.email == p["to"]).first():
+                if p["to"] != mailbox.lower() and not s.query(Address.id).filter(Address.email == p["to"]).first():
                     s.add(Address(email=p["to"]))  # mail to an address we never generated
                 s.add(Message(msgkey=key[:400], folder=folder, to_addr=p["to"],
                               from_addr=p["from"], subject=p["subject"], text=p["text"],

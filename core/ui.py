@@ -70,11 +70,12 @@ LABELS = {"available": "Available", "delivered": "Delivered", "cooling": "Coolin
 
 
 def apply():
-    st.markdown(CSS, unsafe_allow_html=True)
+    st.html(CSS)
 
 
-def html(markup: str):
-    st.markdown(markup, unsafe_allow_html=True)
+def html(markup: str, where=None):
+    """Render trusted markup. st.html works the same across Streamlit versions."""
+    (where or st).html(markup)
 
 
 def e(value) -> str:

@@ -116,3 +116,10 @@ def test_postgres_urls_use_psycopg3(monkeypatch):
         except RuntimeError:
             pass
     assert seen == ["postgresql+psycopg://u:p@h/d"] * 4
+
+
+def test_mail_to_the_mailbox_itself_is_not_an_address():
+    S = make_session_factory("sqlite://")()
+    FakeIMAP.mailboxes = {"INBOX": {1: raw(BOX, mid="<self>")}}
+    assert sync(S, "h", BOX, "pw", DOMAIN, ("INBOX",), conn_factory=FakeIMAP) == 1
+    assert S.query(Address).count() == 0

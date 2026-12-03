@@ -14,7 +14,10 @@ def make():
 def count(status):
     from core.db import Address, make_session_factory
     s = make_session_factory(os.environ["DATABASE_URL"])()
-    return s.query(Address).filter(Address.status == status).count()
+    try:
+        return s.query(Address).filter(Address.status == status).count()
+    finally:
+        s.close()
 
 
 def btn(at, text):
@@ -44,7 +47,7 @@ def test_full_flow():
     from core.lifecycle import set_status
     s = make_session_factory(os.environ["DATABASE_URL"])()
     a = s.query(Address).filter(Address.status == "delivered").one()
-    set_status(a, "cooling", 6, delivered_on=datetime(2026, 5, 1, tzinfo=timezone.utc)); s.commit()
+    set_status(a, "cooling", 6, delivered_on=datetime(2026, 5, 1, tzinfo=timezone.utc)); s.commit(); s.close()
     at.run()
     assert not at.exception, at.exception
     assert count("pending_deactivation") == 1

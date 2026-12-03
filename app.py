@@ -101,6 +101,12 @@ if not st.session_state.get("ok"):
 _migrated(SCHEMA_VERSION)
 S = factory()()
 
+# The catch-all mailbox is where mail lands, not an address to give out.
+if not st.session_state.get("mailbox_cleaned"):
+    S.query(Address).filter(Address.email == IMAP_USER.lower()).delete()
+    S.commit()  # always end the transaction so no lock is left open
+    st.session_state.mailbox_cleaned = True
+
 # Timer housekeeping on every load: give old delivered rows a timer, then
 # move anything whose time is up to pending deactivation.
 if not st.session_state.get("backfilled"):
@@ -269,9 +275,8 @@ with tab_today:
                 html('<div class="empty">Nothing to deactivate.</div>')
             for a in pend:
                 c1, c2 = st.columns([4, 1], vertical_alignment="center")
-                c1.markdown(f'<div class="addr" style="font-size:13.5px">{e(a.email)}</div>'
-                            f'<div class="meta">{e(a.label or "No label")} · used {e(day(a.delivered_at))}</div>',
-                            unsafe_allow_html=True)
+                html(f'<div class="addr" style="font-size:13.5px">{e(a.email)}</div>'
+                     f'<div class="meta">{e(a.label or "No label")} · used {e(day(a.delivered_at))}</div>', c1)
                 if c2.button("Done", key=f"deact_{a.id}", help="Deactivated on PSN. Return it to the pool.",
                              use_container_width=True):
                     set_status(a, "available", MONTHS)
@@ -379,9 +384,8 @@ with tab_addr:
             S.commit()
             st.toast(f"Saved {changed} change(s).")
             st.rerun()
-        b2.markdown(f'<div class="meta">{atotal:,} addresses{" · newest 500 shown" if atotal > 500 else ""}. '
-                    'Edit Status, Label or Note in the table, then save. Setting Delivered starts the timer today.</div>',
-                    unsafe_allow_html=True)
+        html(f'<div class="meta">{atotal:,} addresses{" · newest 500 shown" if atotal > 500 else ""}. '
+             'Edit Status, Label or Note in the table, then save. Setting Delivered starts the timer today.</div>', b2)
 
         st.write("")
         html('<div class="eyebrow">Address details</div>')
