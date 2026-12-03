@@ -86,9 +86,11 @@ if not APP_PASSWORD:
     st.stop()
 
 if not st.session_state.get("ok"):
-    _, mid, _ = st.columns([1, 1.1, 1])
+    html('<div style="height:7vh"></div>')
+    _, pic, _, mid, _ = st.columns([0.15, 1.05, 0.2, 0.9, 0.3], vertical_alignment="center")
+    with pic:
+        st.image(str(ASSETS / "signin.jpg"), use_container_width=True)
     with mid:
-        st.write(""); st.write(""); st.write("")
         st.image(str(ASSETS / "logo.png"), width=92)
         html('<div class="brand" style="font-size:20px;margin-top:6px">Moski Mail</div>')
         html(f'<div class="meta">Sign in to manage {e(DOMAIN)}</div>')

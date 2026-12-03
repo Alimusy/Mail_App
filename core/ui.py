@@ -8,6 +8,7 @@ CSS = """
 @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&display=swap');
 #MainMenu, footer, .stDeployButton, [data-testid="stToolbar"], [data-testid="stDecoration"] { display: none !important; }
 header[data-testid="stHeader"] { background: transparent; height: 0; }
+[data-testid="stImage"] img { border-radius: 12px; }
 .block-container { padding-top: 1.6rem; padding-bottom: 3rem; max-width: 1240px; }
 
 h1, h2, h3, h4 { font-weight: 600 !important; letter-spacing: -0.015em; color: #18181b; }
