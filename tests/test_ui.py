@@ -11,6 +11,12 @@ def make():
     return AppTest.from_file(APP, default_timeout=30)
 
 
+def count(status):
+    from core.db import Address, make_session_factory
+    s = make_session_factory(os.environ["DATABASE_URL"])()
+    return s.query(Address).filter(Address.status == status).count()
+
+
 def btn(at, text):
     return [b for b in at.button if text in b.label][0]
 
@@ -26,11 +32,11 @@ def test_full_flow():
     btn(at, "Generate addresses").click(); at.run()
     assert not at.exception, at.exception
     assert any("addresses created" in s.value for s in at.success)
-    assert at.metric[0].value == "50"  # 50 available
+    assert count("available") == 50
 
     btn(at, "Mark delivered").click(); at.run()
     assert not at.exception, at.exception
-    assert at.metric[0].value == "49" and at.metric[1].value == "1"
+    assert count("available") == 49 and count("delivered") == 1
 
     # Pretend that delivery was 7 months ago: the app should move it to pending deactivation.
     from datetime import datetime, timezone
@@ -41,8 +47,8 @@ def test_full_flow():
     set_status(a, "cooling", 6, delivered_on=datetime(2026, 5, 1, tzinfo=timezone.utc)); s.commit()
     at.run()
     assert not at.exception, at.exception
-    assert at.metric[2].value == "1"
+    assert count("pending_deactivation") == 1
 
     btn(at, "Done").click(); at.run()
     assert not at.exception, at.exception
-    assert at.metric[0].value == "50" and at.metric[2].value == "0"
+    assert count("available") == 50 and count("pending_deactivation") == 0

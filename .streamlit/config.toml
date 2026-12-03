@@ -1,0 +1,13 @@
+[theme]
+base = "light"
+primaryColor = "#18181b"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f5f5f4"
+textColor = "#18181b"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap, sans-serif"
+codeFont = "JetBrains Mono:https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&display=swap, monospace"
+codeBackgroundColor = "#f5f5f4"
+baseRadius = "7px"
+
+[client]
+toolbarMode = "minimal"
