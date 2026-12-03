@@ -44,8 +44,11 @@ class Meta(Base):
 
 
 def make_session_factory(url: str):
-    if url.startswith("postgres://"):
-        url = url.replace("postgres://", "postgresql://", 1)
+    # Accept any Postgres URL form (Neon gives several) and use the psycopg 3 driver.
+    for prefix in ("postgresql+psycopg2://", "postgresql+psycopg://", "postgresql://", "postgres://"):
+        if url.startswith(prefix):
+            url = "postgresql+psycopg://" + url[len(prefix):]
+            break
     args = {"check_same_thread": False} if url.startswith("sqlite") else {}
     engine = create_engine(url, pool_pre_ping=True, connect_args=args)
     Base.metadata.create_all(engine)

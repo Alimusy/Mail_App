@@ -104,3 +104,15 @@ def test_sync_end_to_end_and_incremental():
     FakeIMAP.mailboxes["INBOX"][3] = raw("d4@moskiventures.org", mid="<m4>")
     assert sync(S, "h", BOX, "pw", DOMAIN, ("INBOX", "Spam"), conn_factory=FakeIMAP) == 1
     assert S.query(Message).count() == 4
+
+
+def test_postgres_urls_use_psycopg3(monkeypatch):
+    import core.db as db
+    seen = []
+    monkeypatch.setattr(db, "create_engine", lambda url, **k: seen.append(url) or (_ for _ in ()).throw(RuntimeError("stop")))
+    for u in ["postgres://u:p@h/d", "postgresql://u:p@h/d", "postgresql+psycopg2://u:p@h/d", "postgresql+psycopg://u:p@h/d"]:
+        try:
+            db.make_session_factory(u)
+        except RuntimeError:
+            pass
+    assert seen == ["postgresql+psycopg://u:p@h/d"] * 4
