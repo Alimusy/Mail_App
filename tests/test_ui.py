@@ -1,23 +1,48 @@
 import os, tempfile
 from streamlit.testing.v1 import AppTest
 
+APP = os.path.join(os.path.dirname(__file__), "..", "app.py")
+
+
 def make():
     d = tempfile.mkdtemp()
     os.environ.update(APP_PASSWORD="pw", DATABASE_URL=f"sqlite:///{d}/t.db", MAIL_DOMAIN="moskiventures.org")
     os.environ.pop("IMAP_PASSWORD", None)
-    return AppTest.from_file(os.path.join(os.path.dirname(__file__), "..", "app.py"), default_timeout=30)
+    return AppTest.from_file(APP, default_timeout=30)
 
-def test_gate_then_generate_and_browse():
+
+def btn(at, text):
+    return [b for b in at.button if text in b.label][0]
+
+
+def test_full_flow():
     at = make().run()
-    assert not at.exception and at.text_input[0].label == "Password"
-    at.text_input[0].set_value("wrong"); at.button[0].click(); at.run()
+    assert not at.exception
+    at.text_input[0].set_value("wrong"); btn(at, "Sign in").click(); at.run()
     assert any("Wrong password" in e.value for e in at.error)
-    at.text_input[0].set_value("pw"); at.button[0].click(); at.run()
-    assert not at.exception
-    # generate tab
-    gen_btn = [b for b in at.button if b.label == "Generate addresses"][0]
-    gen_btn.click(); at.run()
-    assert not at.exception
+    at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
+    assert not at.exception, at.exception
+
+    btn(at, "Generate addresses").click(); at.run()
+    assert not at.exception, at.exception
     assert any("addresses created" in s.value for s in at.success)
-    # addresses tab now lists them
-    assert len(at.dataframe) == 1 and len(at.dataframe[0].value) == 50
+    assert at.metric[0].value == "50"  # 50 available
+
+    btn(at, "Mark delivered").click(); at.run()
+    assert not at.exception, at.exception
+    assert at.metric[0].value == "49" and at.metric[1].value == "1"
+
+    # Pretend that delivery was 7 months ago: the app should move it to pending deactivation.
+    from datetime import datetime, timezone
+    from core.db import Address, make_session_factory
+    from core.lifecycle import set_status
+    s = make_session_factory(os.environ["DATABASE_URL"])()
+    a = s.query(Address).filter(Address.status == "delivered").one()
+    set_status(a, "cooling", 6, delivered_on=datetime(2026, 5, 1, tzinfo=timezone.utc)); s.commit()
+    at.run()
+    assert not at.exception, at.exception
+    assert at.metric[2].value == "1"
+
+    btn(at, "Done").click(); at.run()
+    assert not at.exception, at.exception
+    assert at.metric[0].value == "50" and at.metric[2].value == "0"

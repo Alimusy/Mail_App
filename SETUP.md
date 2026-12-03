@@ -34,3 +34,9 @@ Good to know
 The app reads mail without marking it as read in your inbox.
 Mail sent to an address you never generated is still saved, and the address is added to the list.
 The very first check reads only the newest 500 messages, and each check reads up to 300 per folder. Press the button again to continue.
+
+The 6 month timer
+Marking an address as delivered starts its timer. When the time is up, the app moves it to pending deactivation and lists it on the Today tab. After you deactivate it on PSN, press Done and it goes back to available. For accounts sold before you used the app, open the address and set the date it was used. To change the length, add COOLDOWN_MONTHS = "6" (or another number) to the secrets.
+
+Storage
+Each email's text and code are saved in the Neon database. The Storage tab shows how full it is and can delete old copies. The originals always stay in the Private Email inbox.

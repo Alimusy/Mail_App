@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import (Boolean, Column, DateTime, Integer, String, Text,
-                        UniqueConstraint, create_engine)
+                        UniqueConstraint, create_engine, inspect, text)
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 Base = declarative_base()
@@ -21,6 +21,8 @@ class Address(Base):
     note = Column(Text, default="")
     created_at = Column(DateTime(timezone=True), default=utcnow)
     status_changed_at = Column(DateTime(timezone=True), default=utcnow)
+    delivered_at = Column(DateTime(timezone=True), nullable=True)
+    cool_until = Column(DateTime(timezone=True), nullable=True, index=True)
 
 
 class Message(Base):
@@ -52,6 +54,7 @@ def make_session_factory(url: str):
     args = {"check_same_thread": False} if url.startswith("sqlite") else {}
     engine = create_engine(url, pool_pre_ping=True, connect_args=args)
     Base.metadata.create_all(engine)
+    _add_missing_columns(engine)
     return sessionmaker(bind=engine, expire_on_commit=False)
 
 
@@ -66,3 +69,27 @@ def set_meta(s, key, value):
         row.value = str(value)
     else:
         s.add(Meta(key=key, value=str(value)))
+
+
+# New columns added after the first release. create_all() does not alter tables
+# that already exist, so add them by hand on existing databases.
+_NEW_COLUMNS = {"addresses": {"delivered_at": "TIMESTAMP", "cool_until": "TIMESTAMP"}}
+
+
+def _add_missing_columns(engine):
+    pg = engine.dialect.name == "postgresql"
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table, cols in _NEW_COLUMNS.items():
+            have = {c["name"] for c in insp.get_columns(table)}
+            for name, sqltype in cols.items():
+                if name not in have:
+                    t = "TIMESTAMP WITH TIME ZONE" if pg else sqltype
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {t}"))
+
+
+def storage_info(session):
+    """Database size in bytes on Postgres, or None elsewhere."""
+    if session.bind.dialect.name != "postgresql":
+        return None
+    return session.execute(text("SELECT pg_database_size(current_database())")).scalar()
