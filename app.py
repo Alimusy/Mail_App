@@ -1,5 +1,6 @@
 import os
 import secrets
+from pathlib import Path
 import time
 from datetime import datetime, time as dtime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -16,7 +17,9 @@ from core.imap_sync import sync
 from core.lifecycle import COOLING, advance, aware, backfill, days_left, progress, set_status
 from core.ui import e, html, pill
 
-st.set_page_config(page_title="Moski Mail", layout="wide", initial_sidebar_state="expanded")
+ASSETS = Path(__file__).parent / "assets"
+st.set_page_config(page_title="Moski Mail", page_icon=str(ASSETS / "icon.png"),
+                   layout="wide", initial_sidebar_state="expanded")
 ui.apply()
 LAGOS = ZoneInfo("Africa/Lagos")
 FREE_DB_BYTES = 1024 ** 3  # Neon free plan: 1 GB per project
@@ -86,7 +89,8 @@ if not st.session_state.get("ok"):
     _, mid, _ = st.columns([1, 1.1, 1])
     with mid:
         st.write(""); st.write(""); st.write("")
-        html('<div class="brand" style="font-size:20px">Moski Mail</div>')
+        st.image(str(ASSETS / "logo.png"), width=92)
+        html('<div class="brand" style="font-size:20px;margin-top:6px">Moski Mail</div>')
         html(f'<div class="meta">Sign in to manage {e(DOMAIN)}</div>')
         with st.form("login", border=False):
             pw = st.text_input("Password", type="password", label_visibility="collapsed", placeholder="Password")
@@ -142,6 +146,8 @@ def sync_and_report(session):
             st.toast(f"{n} new message(s)")
     return n
 
+
+st.logo(str(ASSETS / "logo.png"), size="large")
 
 with st.sidebar:
     html(f'<div class="brand">Moski Mail <span>/ {e(DOMAIN)}</span></div>')
