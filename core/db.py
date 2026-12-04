@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import (Boolean, Column, DateTime, Integer, String, Text,
+from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Integer, String, Text,
                         UniqueConstraint, create_engine, inspect, text)
 from sqlalchemy.orm import declarative_base, sessionmaker
 
@@ -27,6 +27,21 @@ class Address(Base):
     password_enc = Column(Text, default="")
     totp_enc = Column(Text, default="")
     account_created_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class Game(Base):
+    """A game folder. Accounts can sit in several folders."""
+    __tablename__ = "games"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(80), nullable=False)
+    key = Column(String(80), unique=True, index=True, nullable=False)  # lower case, for matching
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class AccountGame(Base):
+    __tablename__ = "account_games"
+    address_id = Column(Integer, ForeignKey("addresses.id", ondelete="CASCADE"), primary_key=True)
+    game_id = Column(Integer, ForeignKey("games.id", ondelete="CASCADE"), primary_key=True, index=True)
 
 
 class Message(Base):
@@ -103,7 +118,7 @@ def storage_info(session):
     return session.execute(text("SELECT pg_database_size(current_database())")).scalar()
 
 
-OUR_TABLES = {"addresses", "messages", "meta"}
+OUR_TABLES = {"addresses", "messages", "meta", "games", "account_games"}
 
 
 def other_tables(session):
@@ -132,3 +147,13 @@ def purge_old_messages(session, days: int) -> int:
          .delete(synchronize_session=False))
     session.commit()
     return n
+
+
+def key_check(session, vault, sample: int = 25) -> tuple[int, int]:
+    """(saved secrets checked, how many the current SECRET_KEY cannot open)."""
+    rows = (session.query(Address.password_enc).filter(Address.password_enc != "", Address.password_enc.isnot(None))
+            .order_by(Address.id.desc()).limit(sample).all())
+    tokens = [t for (t,) in rows]
+    if not vault.ready:
+        return len(tokens), len(tokens)
+    return len(tokens), sum(1 for t in tokens if not vault.can_read(t))

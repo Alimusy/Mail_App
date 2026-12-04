@@ -109,3 +109,47 @@ def test_backup_can_be_prepared():
     btn(at, "Prepare backup").click(); at.run()
     assert not at.exception, at.exception
     assert at.session_state["bk_file"].startswith(b'{"app": "moski-mail"')
+
+
+def _seed_ready(emails_games):
+    from core.accounts import Vault
+    from core.db import Address, utcnow
+    from core.games import set_games
+    s = db(); v = Vault(os.environ["SECRET_KEY"])
+    for email, games in emails_games:
+        a = Address(email=email, status="available", account_created_at=utcnow(), password_enc=v.lock("Pw12345678"))
+        s.add(a); s.flush(); set_games(s, a, games)
+    s.commit(); s.close()
+
+
+def test_sell_by_games_and_open_folders():
+    at = make().run()
+    at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
+    _seed_ready([("one@moskiventures.org", ["FC 26"]),
+                 ("both@moskiventures.org", ["FC 26", "GTA V"]),
+                 ("three@moskiventures.org", ["FC 26", "GTA V", "Spider-Man 2"])])
+    at.run()
+    at.multiselect(key="sell_games").set_value(["FC 26", "GTA V"]); at.run()
+    shown = [c.value for c in at.code]
+    assert "both@moskiventures.org" in shown or "three@moskiventures.org" in shown
+    at.toggle(key="sell_exact").set_value(True); at.run()
+    assert "both@moskiventures.org" in [c.value for c in at.code]
+    assert not at.exception, at.exception
+
+    # open the first bundle folder, then a single game folder
+    [b for b in at.button if b.label == "Open"][0].click(); at.run()
+    assert not at.exception, at.exception
+    assert any(b.label == "All folders" for b in at.button)
+    btn(at, "All folders").click(); at.run()
+    at.segmented_control(key="games_view").set_value("Single games"); at.run()
+    [b for b in at.button if b.label == "Open"][0].click(); at.run()
+    assert not at.exception, at.exception
+
+
+def test_changed_secret_key_shows_a_warning():
+    at = make().run()
+    at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
+    _seed_ready([("k@moskiventures.org", [])])
+    os.environ["SECRET_KEY"] = new_key()  # someone swapped the key
+    at.run()
+    assert any("cannot be opened" in e.value for e in at.error)

@@ -50,3 +50,9 @@ Safety settings (optional secrets)
 EMAIL_RETENTION_DAYS = "30"   App copies of emails older than this are deleted. 0 keeps them forever.
 IDLE_MINUTES = "30"           Sign out after this long without activity.
 The app will not start without DATABASE_URL, so it can never quietly save to a temporary file.
+
+Games
+Tag each account with its games (in Set up, Generate, Accounts, or many at once inside a Games folder). New game names are created as you type them.
+Games tab, Bundles: accounts grouped by their exact set of games. These folders are made automatically.
+Games tab, Single games: one folder per game, with every account that includes it. Renaming a folder to an existing name merges them.
+Today: pick what the customer wants, and optionally "Exactly these games", to get the next matching account.

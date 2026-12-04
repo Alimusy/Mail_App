@@ -55,6 +55,15 @@ class Vault:
             return value or ""
         return self.unlock(value[4:]) or "(this email was encrypted with a different SECRET_KEY)"
 
+    def can_read(self, token: str) -> bool:
+        if not token or not self.f:
+            return False
+        try:
+            self.f.decrypt(token.encode())
+            return True
+        except InvalidToken:
+            return False
+
     def unlock(self, token: str) -> str:
         if not token or not self.f:
             return ""

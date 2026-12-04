@@ -68,3 +68,14 @@ def test_total_limit_catches_changing_addresses():
     for i in range(MAX_TOTAL):
         record_failure(s, f"10.0.0.{i}", now=2000 + i)
     assert locked_for(s, "fresh.address", now=2000 + MAX_TOTAL) > 0
+
+
+def test_backup_keeps_games():
+    from core.games import games_by_account, set_games
+    v1, s1 = Vault(new_key()), session(); seed(s1, v1)
+    set_games(s1, s1.query(Address).filter_by(email="a@x.org").one(), ["FC 26", "GTA V"]); s1.commit()
+    blob = make_backup(s1, v1, "long backup pw")
+    v2, s2 = Vault(new_key()), session()
+    restore(s2, v2, read_backup(blob, "long backup pw"))
+    a = s2.query(Address).filter_by(email="a@x.org").one()
+    assert games_by_account(s2)[a.id] == ["FC 26", "GTA V"]

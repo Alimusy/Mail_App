@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from .accounts import Vault
 from .db import Address
+from . import games as G
 
 ITERATIONS = 390_000
 FIELDS = ["email", "label", "status", "note", "psn_id"]
@@ -30,12 +31,14 @@ def make_backup(session, vault: Vault, password: str) -> bytes:
     if len(password) < MIN_PASSWORD:
         raise BackupError(f"Use a backup password of at least {MIN_PASSWORD} characters.")
     rows = []
+    gba = G.games_by_account(session)
     for a in session.query(Address).order_by(Address.id).all():
         r = {f: getattr(a, f) or "" for f in FIELDS}
         r.update({d: (getattr(a, d).isoformat() if getattr(a, d) else None) for d in DATES})
         # Stored decrypted inside the backup, so it can be restored with any SECRET_KEY.
         r["password"] = vault.unlock(a.password_enc)
         r["totp"] = vault.unlock(a.totp_enc)
+        r["games"] = gba.get(a.id, [])
         rows.append(r)
     payload = json.dumps({"made": datetime.now(timezone.utc).isoformat(), "accounts": rows}).encode()
     salt = os.urandom(16)
@@ -84,5 +87,8 @@ def restore(session, vault: Vault, data: dict, overwrite: bool = False) -> tuple
                 raise BackupError("Add a SECRET_KEY before restoring accounts with passwords.")
             a.password_enc = vault.lock(r.get("password") or "")
             a.totp_enc = vault.lock(r.get("totp") or "")
+        session.flush()
+        if r.get("games") is not None:
+            G.set_games(session, a, r["games"])
     session.commit()
     return added, updated, skipped
