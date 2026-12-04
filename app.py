@@ -10,7 +10,9 @@ import streamlit as st
 from sqlalchemy import func
 
 from core import ui
+from core import guard
 from core.accounts import Vault, clean_totp, live_code, new_key, new_password
+from core.backup import BackupError, make_backup, read_backup, restore
 from core.db import (STATUSES, Address, Message, get_meta, make_session_factory,
                      migrate, set_meta, storage_info, utcnow)
 from core.gen import generate
@@ -92,27 +94,52 @@ if not APP_PASSWORD:
     st.error("APP_PASSWORD is not set. Add it to the app secrets before using this app.")
     st.stop()
 
+_migrated(SCHEMA_VERSION)
+S = factory()()
+
+
+def client_id():
+    """Where the visitor connects from. Anything unexpected counts as one shared 'unknown'."""
+    try:
+        fwd = (st.context.headers or {}).get("X-Forwarded-For", "")
+    except Exception:
+        fwd = ""
+    ip = fwd.split(",")[0].strip() if isinstance(fwd, str) else ""
+    if not ip:
+        raw = getattr(st.context, "ip_address", None)
+        ip = raw if isinstance(raw, str) else ""
+    return ip[:64] or "unknown"
+
+
 if not st.session_state.get("ok"):
     html('<div style="height:7vh"></div>')
     _, pic, _, mid, _ = st.columns([0.15, 1.05, 0.2, 0.9, 0.3], vertical_alignment="center")
     with pic:
-        st.image(str(ASSETS / "signin.jpg"), use_container_width=True)
+        st.image(str(ASSETS / "signin.jpg"), width="stretch")
     with mid:
         st.image(str(ASSETS / "logo.png"), width=92)
         html('<div class="brand" style="font-size:20px;margin-top:6px">Moski Mail</div>')
         html(f'<div class="meta">Sign in to manage {e(DOMAIN)}</div>')
+        who = client_id()
+        wait = guard.locked_for(S, who)
         with st.form("login", border=False):
             pw = st.text_input("Password", type="password", label_visibility="collapsed", placeholder="Password")
-            if st.form_submit_button("Sign in", type="primary", use_container_width=True):
-                if secrets.compare_digest(pw.encode(), APP_PASSWORD.encode()):
-                    st.session_state.ok = True
-                    st.rerun()
+            submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
+        if wait:
+            st.error(f"Too many wrong passwords. Try again in {wait // 60 + 1} minute(s).")
+        elif submitted:
+            if secrets.compare_digest(pw.encode(), APP_PASSWORD.encode()):
+                guard.clear(S, who)
+                st.session_state.ok = True
+                st.rerun()
+            else:
+                time.sleep(1)  # slows down guessing
+                left = guard.record_failure(S, who)
+                if left:
+                    st.error(f"Wrong password. {left} {'try' if left == 1 else 'tries'} left.")
                 else:
-                    st.error("Wrong password.")
+                    st.error("Too many wrong passwords. Sign in is locked for 15 minutes.")
     st.stop()
-
-_migrated(SCHEMA_VERSION)
-S = factory()()
 
 # The catch-all mailbox is where mail lands, not an address to give out.
 if not st.session_state.get("mailbox_cleaned"):
@@ -164,7 +191,7 @@ st.logo(str(ASSETS / "logo.png"), size="large")
 with st.sidebar:
     html(f'<div class="brand">Moski Mail <span>/ {e(DOMAIN)}</span></div>')
     st.write("")
-    if st.button("Check for new mail", use_container_width=True, type="primary"):
+    if st.button("Check for new mail", width="stretch", type="primary"):
         with st.spinner("Checking"):
             sync_and_report(S)
     auto = st.toggle("Check every minute", value=st.session_state.get("auto", True), key="auto")
@@ -189,7 +216,7 @@ with st.sidebar:
     if st.session_state.get("sync_err"):
         st.error(st.session_state.sync_err)
     st.write("")
-    if st.button("Sign out", use_container_width=True):
+    if st.button("Sign out", width="stretch"):
         st.session_state.ok = False
         st.rerun()
 
@@ -234,7 +261,7 @@ def message_table(rows, key):
         "To": m.to_addr.removesuffix("@" + DOMAIN),
         "Subject": (m.subject or "(no subject)") + ("" if m.folder.lower() == "inbox" else f"  [{m.folder}]"),
     } for m in rows])
-    ev = st.dataframe(df, hide_index=True, use_container_width=True, on_select="rerun",
+    ev = st.dataframe(df, hide_index=True, width="stretch", on_select="rerun",
                       selection_mode="single-row", key=key, height=min(38 + 35 * len(rows), 560),
                       column_config={"When": st.column_config.TextColumn(width=62),
                                      "Code": st.column_config.TextColumn(width=72),
@@ -268,13 +295,19 @@ html(f'''<div class="stats">
 </div>''')
 
 tab_today, tab_setup, tab_mail, tab_acc, tab_gen, tab_store = st.tabs(
-    ["Today", "Set up", "Inbox", "Accounts", "Generate", "Storage"])
+    ["Today", "Set up", "Inbox", "Accounts", "Generate", "Backup"])
 
 labels_all = sorted(l for (l,) in S.query(Address.label).distinct().all() if l)
 
 # ---------- today ----------
 
+last_backup = float(get_meta(S, "last_backup", "0") or 0)
+backup_due = (n_ready + n_cool + n_pend) > 0 and time.time() - last_backup > 7 * 86400
+
 with tab_today:
+    if backup_due:
+        st.warning("No backup in the last 7 days. Open the Backup tab and download one." if last_backup
+                   else "You have no backup yet. Open the Backup tab and download one.")
     left, right = st.columns([1, 1], gap="large")
 
     with left:
@@ -328,7 +361,7 @@ with tab_today:
                 html(f'<div class="addr" style="font-size:13.5px">{e(a.email)}</div>'
                      f'<div class="meta">{e(a.label or "No label")} · used {e(day(a.delivered_at))}</div>', c1)
                 if c2.button("Done", key=f"deact_{a.id}", help="Deactivated on PSN. Return it to the pool.",
-                             use_container_width=True):
+                             width="stretch"):
                     set_status(a, "available", MONTHS)
                     S.commit()
                     st.toast(f"{a.email} is ready to sell again.")
@@ -399,7 +432,7 @@ with tab_setup:
 
                     st.write("")
                     b1, b2 = st.columns([1.3, 1])
-                    if b1.button("Save account", type="primary", use_container_width=True, key=f"save_{cur.id}"):
+                    if b1.button("Save account", type="primary", width="stretch", key=f"save_{cur.id}"):
                         cur.password_enc = VAULT.lock(st.session_state[pw_key])
                         cur.totp_enc = VAULT.lock(key) if key else ""
                         cur.psn_id = (psn_id or "").strip()[:40]
@@ -410,7 +443,7 @@ with tab_setup:
                         st.toast(f"{cur.email} saved. It is ready to sell"
                                  + ("." if key else ", but has no 2 step key."))
                         st.rerun()
-                    if b2.button("Skip this email", use_container_width=True, key=f"skip_{cur.id}"):
+                    if b2.button("Skip this email", width="stretch", key=f"skip_{cur.id}"):
                         later = [i for i in ids if i > cur.id] or ids
                         st.session_state.setup_id = later[0]
                         st.rerun()
@@ -426,7 +459,7 @@ with tab_setup:
                 st.write("")
                 h1, h2 = st.columns([2, 1], vertical_alignment="center")
                 html('<div class="eyebrow">Mail for this email</div>', h1)
-                if h2.button("Refresh", key="setup_refresh", use_container_width=True):
+                if h2.button("Refresh", key="setup_refresh", width="stretch"):
                     with st.spinner("Checking"):
                         sync_and_report(S)
                     st.rerun()
@@ -510,7 +543,7 @@ with tab_acc:
             "Cooldown": progress(a) if a.status in COOLING else None, "Note": a.note,
         } for a in addrs])
         edited = st.data_editor(
-            df, hide_index=True, use_container_width=True, key="addr_editor",
+            df, hide_index=True, width="stretch", key="addr_editor",
             disabled=["id", "Email", "Set up", "Emails", "Used", "Free after", "Cooldown"],
             column_config={
                 "id": None,
@@ -620,7 +653,7 @@ with tab_gen:
             prefix = st.text_input("Prefix", placeholder="fc26  (optional)")
             length = st.selectbox("Random part", [8, 6],
                                   format_func=lambda n: f"{n} characters" + (", recommended" if n == 8 else ""))
-            go = st.form_submit_button("Generate addresses", type="primary", use_container_width=True)
+            go = st.form_submit_button("Generate addresses", type="primary", width="stretch")
         html(f'<div class="meta">Example: <span class="addr" style="font-size:13px">'
              f'fc26k7m2x9qp@{e(DOMAIN)}</span></div>')
     if go:
@@ -641,7 +674,53 @@ with tab_gen:
 
 # ---------- storage ----------
 
+def _mark_backup():
+    s2 = factory()()
+    set_meta(s2, "last_backup", str(time.time()))
+    s2.commit()
+    s2.close()
+
+
 with tab_store:
+    k_left, k_right = st.columns([1, 1], gap="large")
+    with k_left:
+        html('<div class="eyebrow">Download a backup</div>')
+        with st.container(border=True):
+            html('<div class="meta">One locked file with every account, password and 2 step key. '
+                 'It opens with the password you choose here, even if the app or SECRET_KEY is lost. '
+                 'Keep it in Google Drive or on your laptop, and download a fresh one every week.</div>')
+            bpw = st.text_input("Backup password", type="password", key="bk_pw",
+                                placeholder="At least 10 characters. Write it down.")
+            if st.button("Prepare backup", type="primary"):
+                if not VAULT.ready and S.query(Address).filter(Address.password_enc != "").count():
+                    st.error("Add the SECRET_KEY first, so saved passwords can be read into the backup.")
+                else:
+                    try:
+                        st.session_state.bk_file = make_backup(S, VAULT, bpw)
+                    except BackupError as ex:
+                        st.error(str(ex))
+            if st.session_state.get("bk_file"):
+                st.download_button("Download backup file", st.session_state.bk_file, type="primary",
+                                   file_name=f"moski-mail-backup-{datetime.now(LAGOS):%Y-%m-%d}.mbk",
+                                   mime="application/octet-stream", on_click=_mark_backup)
+            html(f'<div class="meta" style="margin-top:6px">Last backup: '
+                 f'{e(local(datetime.fromtimestamp(last_backup, timezone.utc))) if last_backup else "never"}</div>')
+    with k_right:
+        html('<div class="eyebrow">Restore from a backup</div>')
+        with st.container(border=True):
+            up = st.file_uploader("Backup file", type=["mbk"], label_visibility="collapsed")
+            rpw = st.text_input("Password for this backup", type="password", key="rs_pw")
+            mode = st.radio("If an account already exists", ["Keep what is in the app", "Replace it with the backup"],
+                            horizontal=False)
+            if st.button("Restore", disabled=up is None):
+                try:
+                    data = read_backup(up.getvalue(), rpw)
+                    added, updated, skipped = restore(S, VAULT, data, overwrite=mode.startswith("Replace"))
+                    st.success(f"Restored. {added} added, {updated} replaced, {skipped} kept as they were.")
+                except BackupError as ex:
+                    st.error(str(ex))
+
+    st.write("")
     n_msgs = S.query(func.count(Message.id)).scalar()
     n_addr = S.query(func.count(Address.id)).scalar()
     size = storage_info(S)

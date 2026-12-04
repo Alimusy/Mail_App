@@ -89,3 +89,23 @@ def test_without_secret_key_shows_setup_notice():
     at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
     assert not at.exception, at.exception
     assert any("SECRET_KEY" in w.value for w in at.warning)
+
+
+def test_lockout_after_five_wrong_passwords():
+    at = make().run()
+    for _ in range(5):
+        at.text_input[0].set_value("bad"); btn(at, "Sign in").click(); at.run()
+    assert any("locked" in e.value for e in at.error)
+    at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
+    assert not ("ok" in at.session_state and at.session_state["ok"])
+    assert any("Too many" in e.value for e in at.error)
+
+
+def test_backup_can_be_prepared():
+    at = make().run()
+    at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
+    btn(at, "Generate addresses").click(); at.run()
+    [t for t in at.text_input if t.key == "bk_pw"][0].set_value("a long backup password"); at.run()
+    btn(at, "Prepare backup").click(); at.run()
+    assert not at.exception, at.exception
+    assert at.session_state["bk_file"].startswith(b'{"app": "moski-mail"')
