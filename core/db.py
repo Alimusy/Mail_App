@@ -23,6 +23,10 @@ class Address(Base):
     status_changed_at = Column(DateTime(timezone=True), default=utcnow)
     delivered_at = Column(DateTime(timezone=True), nullable=True)
     cool_until = Column(DateTime(timezone=True), nullable=True, index=True)
+    psn_id = Column(String(40), default="")
+    password_enc = Column(Text, default="")
+    totp_enc = Column(Text, default="")
+    account_created_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class Message(Base):
@@ -73,7 +77,11 @@ def set_meta(s, key, value):
 
 # New columns added after the first release. create_all() does not alter tables
 # that already exist, so add them by hand on existing databases.
-_NEW_COLUMNS = {"addresses": {"delivered_at": "TIMESTAMP", "cool_until": "TIMESTAMP"}}
+_NEW_COLUMNS = {"addresses": {
+    "delivered_at": "TIMESTAMP", "cool_until": "TIMESTAMP",
+    "psn_id": "VARCHAR(40) DEFAULT ''", "password_enc": "TEXT DEFAULT ''", "totp_enc": "TEXT DEFAULT ''",
+    "account_created_at": "TIMESTAMP",
+}}
 
 
 def migrate(engine):
@@ -84,7 +92,7 @@ def migrate(engine):
             have = {c["name"] for c in insp.get_columns(table)}
             for name, sqltype in cols.items():
                 if name not in have:
-                    t = "TIMESTAMP WITH TIME ZONE" if pg else sqltype
+                    t = "TIMESTAMP WITH TIME ZONE" if (pg and sqltype == "TIMESTAMP") else sqltype
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {t}"))
 
 

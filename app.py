@@ -1,8 +1,8 @@
 import os
 import secrets
-from pathlib import Path
 import time
 from datetime import datetime, time as dtime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -10,6 +10,7 @@ import streamlit as st
 from sqlalchemy import func
 
 from core import ui
+from core.accounts import Vault, clean_totp, live_code, new_key, new_password
 from core.db import (STATUSES, Address, Message, get_meta, make_session_factory,
                      migrate, set_meta, storage_info, utcnow)
 from core.gen import generate
@@ -42,7 +43,13 @@ IMAP_FOLDERS = [f.strip() for f in cfg("IMAP_FOLDERS", "INBOX,Spam,Junk").split(
 APP_PASSWORD = cfg("APP_PASSWORD")
 DATABASE_URL = cfg("DATABASE_URL", "sqlite:///mails.db")
 MONTHS = int(cfg("COOLDOWN_MONTHS", "6") or 6)
-SCHEMA_VERSION = 2  # bump whenever columns are added, so a cached connection is rebuilt
+SCHEMA_VERSION = 3  # bump whenever columns are added, so a cached connection is rebuilt
+
+try:
+    VAULT = Vault(cfg("SECRET_KEY"))
+    VAULT_ERR = ""
+except Exception:
+    VAULT, VAULT_ERR = Vault(""), "SECRET_KEY is not a valid key. Replace it with a freshly generated one."
 
 
 @st.cache_resource
@@ -120,7 +127,10 @@ if not st.session_state.get("backfilled"):
     st.session_state.backfilled = True
 moved = advance(S)
 if moved:
-    st.toast(f"{moved} address(es) finished their {MONTHS} month cooldown and need deactivating.")
+    st.toast(f"{moved} account(s) finished their {MONTHS} month cooldown and need deactivating.")
+
+IS_SET_UP = Address.account_created_at.isnot(None)
+NOT_SET_UP = Address.account_created_at.is_(None)
 
 
 # ---------- mail sync ----------
@@ -184,25 +194,23 @@ with st.sidebar:
         st.rerun()
 
 
-# ---------- headline numbers ----------
+# ---------- shared pieces ----------
 
-summary = dict(S.query(Address.status, func.count()).group_by(Address.status).all())
-today_start = datetime.combine(datetime.now(LAGOS).date(), dtime.min, LAGOS)
-mails_today = S.query(func.count(Message.id)).filter(Message.received_at >= today_start).scalar()
-soon_cut = utcnow() + timedelta(days=14)
-n_avail = summary.get("available", 0)
-n_cool = summary.get("delivered", 0) + summary.get("cooling", 0)
-n_pend = summary.get("pending_deactivation", 0)
+@st.fragment(run_every=2)
+def live_totp(key: str, caption: str):
+    """A 2FA code that updates by itself, like the Authenticator app."""
+    code, left = live_code(key)
+    html(f'<div class="eyebrow" style="margin-top:10px">{e(caption)}</div>')
+    st.code(code, language=None)
+    html(f'<div class="meta">Changes in {left}s</div>{ui.bar(left / 30)}')
 
-html(f'''<div class="stats">
-  <span><b>{n_avail:,}</b>available</span>
-  <span><b>{n_cool:,}</b>cooling down</span>
-  <span class="{'warn' if n_pend else ''}"><b>{n_pend:,}</b>to deactivate</span>
-  <span><b>{mails_today:,}</b>emails today</span>
-</div>''')
 
-tab_today, tab_mail, tab_addr, tab_gen, tab_store = st.tabs(
-    ["Today", "Inbox", "Addresses", "Generate", "Storage"])
+def vault_setup_notice():
+    st.warning(VAULT_ERR or "Add a SECRET_KEY to the app secrets before saving passwords. "
+               "It encrypts every password and 2FA key in the database.")
+    html('<div class="meta">Here is a fresh key. In Streamlit, open Manage app, Settings, Secrets, add the line '
+         'below, save, and reboot. Keep a copy somewhere safe: without it the saved passwords cannot be read.</div>')
+    st.code(f'SECRET_KEY = "{new_key()}"', language=None)
 
 
 def message_view(msg):
@@ -235,35 +243,69 @@ def message_table(rows, key):
     return rows[picked[0]] if picked else None
 
 
+def mail_for(address, limit=5):
+    return (S.query(Message).filter(Message.to_addr == address)
+            .order_by(Message.received_at.desc()).limit(limit).all())
+
+
+# ---------- headline numbers ----------
+
+summary = dict(S.query(Address.status, func.count()).filter(IS_SET_UP).group_by(Address.status).all())
+n_unset = S.query(func.count(Address.id)).filter(NOT_SET_UP, Address.status == "available").scalar()
+today_start = datetime.combine(datetime.now(LAGOS).date(), dtime.min, LAGOS)
+mails_today = S.query(func.count(Message.id)).filter(Message.received_at >= today_start).scalar()
+soon_cut = utcnow() + timedelta(days=14)
+n_ready = summary.get("available", 0)
+n_cool = (S.query(func.count(Address.id)).filter(Address.status.in_(COOLING)).scalar())
+n_pend = S.query(func.count(Address.id)).filter(Address.status == "pending_deactivation").scalar()
+
+html(f'''<div class="stats">
+  <span><b>{n_ready:,}</b>ready to sell</span>
+  <span><b>{n_unset:,}</b>emails to set up</span>
+  <span><b>{n_cool:,}</b>cooling down</span>
+  <span class="{'warn' if n_pend else ''}"><b>{n_pend:,}</b>to deactivate</span>
+  <span><b>{mails_today:,}</b>{"email" if mails_today == 1 else "emails"} today</span>
+</div>''')
+
+tab_today, tab_setup, tab_mail, tab_acc, tab_gen, tab_store = st.tabs(
+    ["Today", "Set up", "Inbox", "Accounts", "Generate", "Storage"])
+
+labels_all = sorted(l for (l,) in S.query(Address.label).distinct().all() if l)
+
 # ---------- today ----------
 
 with tab_today:
     left, right = st.columns([1, 1], gap="large")
 
     with left:
-        html('<div class="eyebrow">Next address</div>')
+        html('<div class="eyebrow">Next account to sell</div>')
         with st.container(border=True):
-            labels = sorted(l for (l,) in S.query(Address.label).distinct().all() if l)
-            pick_label = st.selectbox("Game or area", ["Any game"] + labels, key="next_label",
+            pick_label = st.selectbox("Game", ["Any game"] + labels_all, key="sell_label",
                                       label_visibility="collapsed")
-            nq = S.query(Address).filter(Address.status == "available")
+            nq = S.query(Address).filter(Address.status == "available", IS_SET_UP)
             if pick_label != "Any game":
                 nq = nq.filter(Address.label == pick_label)
-            nxt = nq.order_by(Address.id).first()
+            nxt = nq.order_by(Address.account_created_at).first()
             if nxt:
+                html('<div class="meta"><b>Email</b></div>')
                 st.code(nxt.email, language=None)
-                html(f'<div class="meta">{nq.count():,} left{" for " + e(pick_label) if pick_label != "Any game" else ""}. '
-                     'Create the PSN account with it, then mark it.</div>')
+                pw = VAULT.unlock(nxt.password_enc)
+                if pw:
+                    html('<div class="meta"><b>Password</b></div>')
+                    st.code(pw, language=None)
+                html(f'<div class="meta">{nq.count():,} ready{" for " + e(pick_label) if pick_label != "Any game" else ""}'
+                     f'{" · Online ID " + e(nxt.psn_id) if nxt.psn_id else ""}. '
+                     'Send these to the customer, then mark it.</div>')
                 st.write("")
                 if st.button("Mark delivered", type="primary", key="use_next"):
                     set_status(nxt, "delivered", MONTHS)
                     S.commit()
-                    st.toast(f"{nxt.email} marked delivered. Cooldown ends {day(nxt.cool_until)}.")
+                    st.toast(f"{nxt.email} delivered. Cooldown ends {day(nxt.cool_until)}.")
                     st.rerun()
             else:
-                html('<div class="empty">No available addresses. Make some in Generate.</div>')
+                html('<div class="empty">No accounts ready. Set some up in the Set up tab.</div>')
 
-        html('<div class="eyebrow" style="margin-top:22px">Recent codes</div>')
+        html('<div class="eyebrow" style="margin-top:22px">Recent codes from Sony</div>')
         codes = (S.query(Message).filter(Message.code != "")
                  .order_by(Message.received_at.desc()).limit(6).all())
         if not codes:
@@ -289,7 +331,7 @@ with tab_today:
                              use_container_width=True):
                     set_status(a, "available", MONTHS)
                     S.commit()
-                    st.toast(f"{a.email} is available again.")
+                    st.toast(f"{a.email} is ready to sell again.")
                     st.rerun()
 
         html('<div class="eyebrow" style="margin-top:22px">Cooldown ending in 14 days</div>')
@@ -303,6 +345,101 @@ with tab_today:
                 f'<span class="addr" style="font-size:13.5px">{e(a.email)}</span>'
                 f'<span class="r">{"today" if days_left(a) <= 0 else f"{days_left(a)} days"}</span></div>'
                 f'{ui.bar(progress(a))}</div>' for a in soon))
+
+# ---------- set up ----------
+
+with tab_setup:
+    if not VAULT.ready:
+        vault_setup_notice()
+    else:
+        f1, f2 = st.columns([1, 2])
+        su_label = f1.selectbox("Game", ["Any game"] + labels_all, key="setup_label", label_visibility="collapsed")
+        uq = S.query(Address).filter(Address.status == "available", NOT_SET_UP)
+        if su_label != "Any game":
+            uq = uq.filter(Address.label == su_label)
+        pool = uq.order_by(Address.id).limit(200).all()
+        if not pool:
+            html('<div class="empty">Every email is set up. Make more in the Generate tab.</div>')
+        else:
+            ids = [a.id for a in pool]
+            if st.session_state.get("setup_id") not in ids:
+                st.session_state.setup_id = ids[0]
+            cur = next(a for a in pool if a.id == st.session_state.setup_id)
+            html(f'<div class="meta" style="padding-top:8px">{uq.count():,} emails waiting to be set up</div>', f2)
+
+            pw_key = f"setup_pw_{cur.id}"
+            if pw_key not in st.session_state:
+                st.session_state[pw_key] = new_password()
+
+            left, right = st.columns([1.1, 1], gap="large")
+            with left:
+                with st.container(border=True):
+                    html('<div class="eyebrow">1 &nbsp; Email</div>')
+                    st.code(cur.email, language=None)
+
+                    html('<div class="eyebrow" style="margin-top:12px">2 &nbsp; Password</div>')
+                    st.code(st.session_state[pw_key], language=None)
+                    if st.button("New password", key=f"regen_{cur.id}"):
+                        st.session_state[pw_key] = new_password()
+                        st.rerun()
+
+                    html('<div class="eyebrow" style="margin-top:12px">3 &nbsp; Online ID</div>')
+                    psn_id = st.text_input("Online ID", key=f"psn_{cur.id}", placeholder="Optional",
+                                           label_visibility="collapsed", max_chars=16)
+
+                    html('<div class="eyebrow" style="margin-top:12px">4 &nbsp; 2 step key</div>')
+                    raw_key = st.text_input("2 step key", key=f"totp_{cur.id}", label_visibility="collapsed",
+                                            placeholder="Paste the key shown under the QR code",
+                                            type="password")
+                    key = clean_totp(raw_key)
+                    if raw_key and not key:
+                        st.warning("That doesn't look like a 2 step key. Copy the letters under the QR code.")
+                    if key:
+                        live_totp(key, "Type this code on PlayStation to finish 2 step setup")
+
+                    st.write("")
+                    b1, b2 = st.columns([1.3, 1])
+                    if b1.button("Save account", type="primary", use_container_width=True, key=f"save_{cur.id}"):
+                        cur.password_enc = VAULT.lock(st.session_state[pw_key])
+                        cur.totp_enc = VAULT.lock(key) if key else ""
+                        cur.psn_id = (psn_id or "").strip()[:40]
+                        cur.account_created_at = utcnow()
+                        S.commit()
+                        for k in (pw_key, f"psn_{cur.id}", f"totp_{cur.id}", "setup_id"):
+                            st.session_state.pop(k, None)
+                        st.toast(f"{cur.email} saved. It is ready to sell"
+                                 + ("." if key else ", but has no 2 step key."))
+                        st.rerun()
+                    if b2.button("Skip this email", use_container_width=True, key=f"skip_{cur.id}"):
+                        later = [i for i in ids if i > cur.id] or ids
+                        st.session_state.setup_id = later[0]
+                        st.rerun()
+
+            with right:
+                html('<div class="eyebrow">On PlayStation</div>')
+                html('<div class="meta" style="line-height:1.9">'
+                     '1. Start a new account and paste the email and password.<br>'
+                     '2. Sony emails a link or code. It shows up below within a minute.<br>'
+                     '3. Turn on 2 step verification with an authenticator app.<br>'
+                     '4. Copy the key under the QR code into step 4 here.<br>'
+                     '5. Type the code the app shows, then press Save account.</div>')
+                st.write("")
+                h1, h2 = st.columns([2, 1], vertical_alignment="center")
+                html('<div class="eyebrow">Mail for this email</div>', h1)
+                if h2.button("Refresh", key="setup_refresh", use_container_width=True):
+                    with st.spinner("Checking"):
+                        sync_and_report(S)
+                    st.rerun()
+                recent = mail_for(cur.email, 4)
+                if not recent:
+                    html('<div class="empty">Nothing yet. Sony\'s email will appear here.</div>')
+                for m in recent:
+                    with st.container(border=True):
+                        html(f'<div class="meta"><b>{e(m.subject or "(no subject)")}</b> · {e(short(m.received_at))}</div>')
+                        if m.code:
+                            st.code(m.code, language=None)
+                        with st.expander("Show email"):
+                            st.text(m.text[:4000])
 
 # ---------- inbox ----------
 
@@ -338,42 +475,47 @@ with tab_mail:
             else:
                 html('<div class="empty">Select an email to read it.</div>')
 
-# ---------- addresses ----------
+# ---------- accounts ----------
 
-with tab_addr:
-    c1, c2, c3 = st.columns([1, 1, 2])
+with tab_acc:
+    c1, c2, c3, c4 = st.columns([1, 1, 1, 2])
     f_status = c1.selectbox("Status", ["All statuses"] + STATUSES, label_visibility="collapsed",
                             format_func=lambda s: ui.LABELS.get(s, s))
-    labels = sorted(l for (l,) in S.query(Address.label).distinct().all() if l)
-    f_label = c2.selectbox("Label", ["All labels"] + labels, label_visibility="collapsed")
-    f_q = c3.text_input("Search", placeholder="Search address", label_visibility="collapsed").strip().lower()
+    f_setup = c2.selectbox("Set up", ["Set up or not", "Set up", "Not set up"], label_visibility="collapsed")
+    f_label = c3.selectbox("Label", ["All labels"] + labels_all, label_visibility="collapsed")
+    f_q = c4.text_input("Search", placeholder="Search email or Online ID", label_visibility="collapsed").strip().lower()
 
     aq = S.query(Address)
     if f_status != "All statuses":
         aq = aq.filter(Address.status == f_status)
+    if f_setup == "Set up":
+        aq = aq.filter(IS_SET_UP)
+    elif f_setup == "Not set up":
+        aq = aq.filter(NOT_SET_UP)
     if f_label != "All labels":
         aq = aq.filter(Address.label == f_label)
     if f_q:
-        aq = aq.filter(Address.email.like(f"%{f_q}%"))
+        aq = aq.filter(Address.email.like(f"%{f_q}%") | func.lower(Address.psn_id).like(f"%{f_q}%"))
     atotal = aq.count()
     addrs = aq.order_by(Address.id.desc()).limit(500).all()
     counts = dict(S.query(Message.to_addr, func.count()).group_by(Message.to_addr).all())
 
     if not addrs:
-        html('<div class="empty">No addresses yet. Make some in Generate.</div>')
+        html('<div class="empty">Nothing matches. Make addresses in Generate.</div>')
     else:
         df = pd.DataFrame([{
-            "id": a.id, "Address": a.email, "Status": a.status, "Label": a.label,
-            "Emails": counts.get(a.email, 0), "Used": day(a.delivered_at),
-            "Free after": day(a.cool_until), "Cooldown": progress(a) if a.status in COOLING else None,
-            "Note": a.note,
+            "id": a.id, "Email": a.email, "Status": a.status, "Set up": a.account_created_at is not None,
+            "Online ID": a.psn_id or "", "Label": a.label, "Emails": counts.get(a.email, 0),
+            "Used": day(a.delivered_at), "Free after": day(a.cool_until),
+            "Cooldown": progress(a) if a.status in COOLING else None, "Note": a.note,
         } for a in addrs])
         edited = st.data_editor(
             df, hide_index=True, use_container_width=True, key="addr_editor",
-            disabled=["id", "Address", "Emails", "Used", "Free after", "Cooldown"],
+            disabled=["id", "Email", "Set up", "Emails", "Used", "Free after", "Cooldown"],
             column_config={
                 "id": None,
                 "Status": st.column_config.SelectboxColumn(options=STATUSES, required=True, width="small"),
+                "Set up": st.column_config.CheckboxColumn(width="small"),
                 "Cooldown": st.column_config.ProgressColumn(min_value=0, max_value=1, format="percent", width="small"),
                 "Emails": st.column_config.NumberColumn(width="small"),
             })
@@ -386,28 +528,31 @@ with tab_addr:
                 if new["Status"] != old["Status"]:
                     set_status(a, new["Status"], MONTHS)
                     changed += 1
-                if (new["Label"] or "") != (old["Label"] or "") or (new["Note"] or "") != (old["Note"] or ""):
-                    a.label, a.note = (new["Label"] or "").strip()[:80], new["Note"] or ""
-                    changed += 1
+                for col, attr, limit in (("Label", "label", 80), ("Note", "note", 2000), ("Online ID", "psn_id", 40)):
+                    if (new[col] or "") != (old[col] or ""):
+                        setattr(a, attr, (new[col] or "").strip()[:limit])
+                        changed += 1
             S.commit()
             st.toast(f"Saved {changed} change(s).")
             st.rerun()
-        html(f'<div class="meta">{atotal:,} addresses{" · newest 500 shown" if atotal > 500 else ""}. '
-             'Edit Status, Label or Note in the table, then save. Setting Delivered starts the timer today.</div>', b2)
+        html(f'<div class="meta">{atotal:,} emails{" · newest 500 shown" if atotal > 500 else ""}. '
+             'Edit Status, Online ID, Label or Note in the table, then save. Setting Delivered starts the timer today.</div>', b2)
 
         st.write("")
-        html('<div class="eyebrow">Address details</div>')
-        pick = st.selectbox("Open an address", [""] + [a.email for a in addrs], label_visibility="collapsed",
-                            format_func=lambda x: x or "Choose an address")
+        html('<div class="eyebrow">Account details</div>')
+        pick = st.selectbox("Open an account", [""] + [a.email for a in addrs], label_visibility="collapsed",
+                            format_func=lambda x: x or "Choose an email")
         if pick:
             a = S.query(Address).filter(Address.email == pick).one()
             d1, d2 = st.columns([1, 1.3], gap="large")
             with d1:
                 with st.container(border=True):
                     html(f'<div class="addr">{e(a.email)}</div>')
-                    html(f'<div style="margin:8px 0">{pill(a.status)}</div>')
-                    html(f'<div class="meta"><b>Label</b> {e(a.label or "none")}<br>'
-                         f'<b>Created</b> {e(day(a.created_at))}'
+                    not_set = "" if a.account_created_at else ' &nbsp;<span class="pill folder">Not set up</span>'
+                    html(f'<div style="margin:8px 0">{pill(a.status)}{not_set}</div>')
+                    html(f'<div class="meta"><b>Label</b> {e(a.label or "none")}'
+                         + (f'<br><b>Online ID</b> {e(a.psn_id)}' if a.psn_id else "")
+                         + (f'<br><b>Set up</b> {e(day(a.account_created_at))}' if a.account_created_at else "")
                          + (f'<br><b>Used</b> {e(day(a.delivered_at))}' if a.delivered_at else "")
                          + (f'<br><b>Free after</b> {e(day(a.cool_until))}' if a.cool_until else "") + '</div>')
                     if a.status in COOLING and a.cool_until:
@@ -416,22 +561,47 @@ with tab_addr:
                     elif a.status == "pending_deactivation":
                         html('<div class="meta" style="margin-top:8px;color:#92400e">Cooldown is over. '
                              'Deactivate it on PSN, then set it to Available.</div>')
-                    st.write("")
-                    new_status = st.selectbox("Status", STATUSES, index=STATUSES.index(a.status),
-                                              format_func=lambda s: ui.LABELS.get(s, s), key="one_status")
-                    used_on = st.date_input("Date it was used",
-                                            value=(aware(a.delivered_at) or utcnow()).astimezone(LAGOS).date(),
-                                            help="For accounts sold before you started using this app. "
-                                                 "The timer counts from this date.")
-                    if st.button("Update"):
-                        start = datetime.combine(used_on, dtime(12), LAGOS).astimezone(timezone.utc)
-                        set_status(a, new_status, MONTHS, delivered_on=start if new_status in COOLING else None)
-                        S.commit()
-                        advance(S)
-                        st.rerun()
+
+                    if a.account_created_at and VAULT.ready:
+                        pw = VAULT.unlock(a.password_enc)
+                        if pw:
+                            html('<div class="eyebrow" style="margin-top:12px">Password</div>')
+                            st.code(pw, language=None)
+                        k = VAULT.unlock(a.totp_enc)
+                        if k:
+                            live_totp(k, "2 step code")
+                        elif a.password_enc:
+                            html('<div class="meta" style="margin-top:6px">No 2 step key saved.</div>')
+
+                    with st.expander("Edit"):
+                        new_status = st.selectbox("Status", STATUSES, index=STATUSES.index(a.status),
+                                                  format_func=lambda s: ui.LABELS.get(s, s), key="one_status")
+                        used_on = st.date_input("Date it was sold",
+                                                value=(aware(a.delivered_at) or utcnow()).astimezone(LAGOS).date(),
+                                                help="For accounts sold before you started using this app. "
+                                                     "The timer counts from this date.")
+                        new_pw = st.text_input("Change password", type="password", placeholder="Leave empty to keep")
+                        new_key_raw = st.text_input("Change 2 step key", type="password", placeholder="Leave empty to keep")
+                        if st.button("Update", type="primary"):
+                            start = datetime.combine(used_on, dtime(12), LAGOS).astimezone(timezone.utc)
+                            set_status(a, new_status, MONTHS, delivered_on=start if new_status in COOLING else None)
+                            if (new_pw or new_key_raw) and not VAULT.ready:
+                                st.error("Add a SECRET_KEY first (see the Set up tab).")
+                            else:
+                                if new_pw:
+                                    a.password_enc = VAULT.lock(new_pw)
+                                    a.account_created_at = a.account_created_at or utcnow()
+                                if new_key_raw:
+                                    k2 = clean_totp(new_key_raw)
+                                    if k2:
+                                        a.totp_enc = VAULT.lock(k2)
+                                    else:
+                                        st.error("That 2 step key is not valid, so it was not saved.")
+                                S.commit()
+                                advance(S)
+                                st.rerun()
             with d2:
-                msgs = (S.query(Message).filter(Message.to_addr == pick)
-                        .order_by(Message.received_at.desc()).limit(50).all())
+                msgs = mail_for(pick, 50)
                 if not msgs:
                     html('<div class="empty">No email for this address yet.</div>')
                 else:
@@ -461,7 +631,7 @@ with tab_gen:
     with g_right:
         batch = st.session_state.get("last_batch")
         if batch:
-            st.success(f"{len(batch)} addresses created and saved.")
+            st.success(f"{len(batch)} addresses created. Set them up in the Set up tab.")
             st.code("\n".join(batch), language=None)
             csv = "email,label,status\n" + "\n".join(
                 f"{x},{st.session_state.get('last_label', '')},available" for x in batch)
@@ -491,7 +661,7 @@ with tab_store:
                     html(f'<div class="meta" style="margin-top:8px">Room for about {int(room):,} more emails '
                          'at your current average. Another app on the same Neon project shares this space.</div>')
         html('<div class="meta" style="margin-top:10px">The app keeps a copy of each email\'s text and code. '
-             'The original always stays in your Private Email inbox.</div>')
+             'The original always stays in your Private Email inbox. Passwords and 2 step keys are stored encrypted.</div>')
     with s_right:
         html('<div class="eyebrow">Clean up</div>')
         with st.container(border=True):
