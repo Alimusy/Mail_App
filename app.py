@@ -13,7 +13,8 @@ from core import ui
 from core import guard
 from core.accounts import Vault, clean_totp, live_code, new_key, new_password
 from core.backup import BackupError, make_backup, read_backup, restore
-from core.db import (STATUSES, Address, Message, get_meta, make_session_factory,
+from core.db import (STATUSES, Address, Message, encrypt_old_messages, get_meta, make_session_factory,
+                     other_tables, purge_old_messages,
                      migrate, set_meta, storage_info, utcnow)
 from core.gen import generate
 from core.imap_sync import sync
@@ -43,7 +44,9 @@ IMAP_USER = cfg("IMAP_USER", "inbox@moskiventures.org")
 IMAP_PASSWORD = cfg("IMAP_PASSWORD")
 IMAP_FOLDERS = [f.strip() for f in cfg("IMAP_FOLDERS", "INBOX,Spam,Junk").split(",") if f.strip()]
 APP_PASSWORD = cfg("APP_PASSWORD")
-DATABASE_URL = cfg("DATABASE_URL", "sqlite:///mails.db")
+DATABASE_URL = cfg("DATABASE_URL") or ("sqlite:///mails.db" if cfg("ALLOW_LOCAL_DB") == "1" else "")
+RETENTION_DAYS = int(cfg("EMAIL_RETENTION_DAYS", "30") or 0)
+IDLE_MINUTES = int(cfg("IDLE_MINUTES", "30") or 30)
 MONTHS = int(cfg("COOLDOWN_MONTHS", "6") or 6)
 SCHEMA_VERSION = 3  # bump whenever columns are added, so a cached connection is rebuilt
 
@@ -90,6 +93,11 @@ def short(dt):
 
 # ---------- sign in ----------
 
+if not DATABASE_URL:
+    st.error("DATABASE_URL is not set, so the app has nowhere safe to keep your data. "
+             "Add your Neon connection string to the app secrets, then reboot.")
+    st.stop()
+
 if not APP_PASSWORD:
     st.error("APP_PASSWORD is not set. Add it to the app secrets before using this app.")
     st.stop()
@@ -111,6 +119,13 @@ def client_id():
     return ip[:64] or "unknown"
 
 
+now_ts = time.time()
+if st.session_state.get("ok") and now_ts - st.session_state.get("last_active", now_ts) > IDLE_MINUTES * 60:
+    st.session_state.ok = False
+    st.session_state.idle_out = True
+if st.session_state.get("ok"):
+    st.session_state.last_active = now_ts
+
 if not st.session_state.get("ok"):
     html('<div style="height:7vh"></div>')
     _, pic, _, mid, _ = st.columns([0.15, 1.05, 0.2, 0.9, 0.3], vertical_alignment="center")
@@ -120,6 +135,8 @@ if not st.session_state.get("ok"):
         st.image(str(ASSETS / "logo.png"), width=92)
         html('<div class="brand" style="font-size:20px;margin-top:6px">Moski Mail</div>')
         html(f'<div class="meta">Sign in to manage {e(DOMAIN)}</div>')
+        if st.session_state.get("idle_out"):
+            st.info(f"Signed out after {IDLE_MINUTES} minutes without activity.")
         who = client_id()
         wait = guard.locked_for(S, who)
         with st.form("login", border=False):
@@ -131,6 +148,8 @@ if not st.session_state.get("ok"):
             if secrets.compare_digest(pw.encode(), APP_PASSWORD.encode()):
                 guard.clear(S, who)
                 st.session_state.ok = True
+                st.session_state.last_active = time.time()
+                st.session_state.pop("idle_out", None)
                 st.rerun()
             else:
                 time.sleep(1)  # slows down guessing
@@ -146,6 +165,13 @@ if not st.session_state.get("mailbox_cleaned"):
     S.query(Address).filter(Address.email == IMAP_USER.lower()).delete()
     S.commit()  # always end the transaction so no lock is left open
     st.session_state.mailbox_cleaned = True
+
+if not st.session_state.get("mail_tidy"):
+    for _ in range(20):  # up to 6,000 old copies per visit
+        if not encrypt_old_messages(S, VAULT):
+            break
+    purge_old_messages(S, RETENTION_DAYS)
+    st.session_state.mail_tidy = True
 
 # Timer housekeeping on every load: give old delivered rows a timer, then
 # move anything whose time is up to pending deactivation.
@@ -166,7 +192,8 @@ def run_sync(session):
     if not IMAP_PASSWORD:
         return None, "IMAP_PASSWORD is not set, so the inbox cannot be read yet."
     try:
-        n = sync(session, IMAP_HOST, IMAP_USER, IMAP_PASSWORD, DOMAIN, IMAP_FOLDERS)
+        n = sync(session, IMAP_HOST, IMAP_USER, IMAP_PASSWORD, DOMAIN, IMAP_FOLDERS,
+                 lock=VAULT.lock_text if VAULT.ready else None)
         set_meta(session, "last_sync", str(time.time()))
         session.commit()
         return n, None
@@ -198,6 +225,8 @@ with st.sidebar:
 
     @st.fragment(run_every="60s" if auto else None)
     def auto_check():
+        if time.time() - st.session_state.get("last_active", time.time()) > IDLE_MINUTES * 60:
+            st.rerun(scope="app")  # the main page signs out
         s2 = factory()()
         try:
             last = float(get_meta(s2, "last_sync", "0") or 0)
@@ -251,7 +280,7 @@ def message_view(msg):
             html('<div class="eyebrow" style="margin-top:14px">Verification code</div>')
             st.code(msg.code, language=None)
         st.divider()
-        st.text(msg.text[:8000] or "(empty message)")
+        st.text(VAULT.unlock_text(msg.text)[:8000] or "(empty message)")
 
 
 def message_table(rows, key):
@@ -325,7 +354,8 @@ with tab_today:
                 pw = VAULT.unlock(nxt.password_enc)
                 if pw:
                     html('<div class="meta"><b>Password</b></div>')
-                    st.code(pw, language=None)
+                    if st.toggle("Show password", key=f"show_today_{nxt.id}"):
+                        st.code(pw, language=None)
                 html(f'<div class="meta">{nq.count():,} ready{" for " + e(pick_label) if pick_label != "Any game" else ""}'
                      f'{" · Online ID " + e(nxt.psn_id) if nxt.psn_id else ""}. '
                      'Send these to the customer, then mark it.</div>')
@@ -472,7 +502,7 @@ with tab_setup:
                         if m.code:
                             st.code(m.code, language=None)
                         with st.expander("Show email"):
-                            st.text(m.text[:4000])
+                            st.text(VAULT.unlock_text(m.text)[:4000])
 
 # ---------- inbox ----------
 
@@ -599,7 +629,8 @@ with tab_acc:
                         pw = VAULT.unlock(a.password_enc)
                         if pw:
                             html('<div class="eyebrow" style="margin-top:12px">Password</div>')
-                            st.code(pw, language=None)
+                            if st.toggle("Show password", key=f"show_acc_{a.id}"):
+                                st.code(pw, language=None)
                         k = VAULT.unlock(a.totp_enc)
                         if k:
                             live_totp(k, "2 step code")
@@ -633,6 +664,17 @@ with tab_acc:
                                 S.commit()
                                 advance(S)
                                 st.rerun()
+                    with st.expander("Delete this email"):
+                        html('<div class="meta">Removes the email, its saved password and 2 step key, and the app\'s '
+                             'copies of its mail. The emails stay in your inbox. This cannot be undone, '
+                             'so download a backup first if you might need it.</div>')
+                        sure = st.checkbox(f"Yes, delete {a.email}", key=f"del_ok_{a.id}")
+                        if st.button("Delete", disabled=not sure, key=f"del_{a.id}"):
+                            S.query(Message).filter(Message.to_addr == a.email).delete(synchronize_session=False)
+                            S.delete(a)
+                            S.commit()
+                            st.toast(f"Deleted {pick}.")
+                            st.rerun()
             with d2:
                 msgs = mail_for(pick, 50)
                 if not msgs:
@@ -682,6 +724,11 @@ def _mark_backup():
 
 
 with tab_store:
+    shared = other_tables(S)
+    if shared:
+        st.warning("This database also holds another app's tables (" + ", ".join(shared[:6])
+                   + (", ..." if len(shared) > 6 else "") + "). Give Moski Mail its own Neon database "
+                   "so the two apps cannot affect each other, then restore a backup into it.")
     k_left, k_right = st.columns([1, 1], gap="large")
     with k_left:
         html('<div class="eyebrow">Download a backup</div>')
@@ -740,11 +787,12 @@ with tab_store:
                     html(f'<div class="meta" style="margin-top:8px">Room for about {int(room):,} more emails '
                          'at your current average. Another app on the same Neon project shares this space.</div>')
         html('<div class="meta" style="margin-top:10px">The app keeps a copy of each email\'s text and code. '
-             'The original always stays in your Private Email inbox. Passwords and 2 step keys are stored encrypted.</div>')
+             f'The original always stays in your Private Email inbox. Email copies, passwords and 2 step keys are '
+             f'stored encrypted{f", and copies older than {RETENTION_DAYS} days are removed automatically" if RETENTION_DAYS else ""}.</div>')
     with s_right:
         html('<div class="eyebrow">Clean up</div>')
         with st.container(border=True):
-            keep_days = st.number_input("Delete copies older than (days)", min_value=7, value=60, step=1)
+            keep_days = st.number_input("Delete copies older than (days)", min_value=7, value=14, step=1)
             keep_codes = st.checkbox("Keep emails that contain a code", value=True)
             old_q = S.query(Message).filter(Message.received_at < utcnow() - timedelta(days=int(keep_days)))
             if keep_codes:

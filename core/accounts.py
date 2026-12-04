@@ -44,6 +44,17 @@ class Vault:
             raise RuntimeError("SECRET_KEY is not set")
         return self.f.encrypt(value.encode()).decode()
 
+    def lock_text(self, value: str) -> str:
+        """For email copies: encrypt when a key is set, otherwise store as is."""
+        if not value or not self.f:
+            return value or ""
+        return "enc:" + self.f.encrypt(value.encode()).decode()
+
+    def unlock_text(self, value: str) -> str:
+        if not value or not value.startswith("enc:"):
+            return value or ""
+        return self.unlock(value[4:]) or "(this email was encrypted with a different SECRET_KEY)"
+
     def unlock(self, token: str) -> str:
         if not token or not self.f:
             return ""

@@ -13,7 +13,7 @@ def _uidvalidity(conn) -> str:
     return (data[0] or b"").decode() if data and data[0] else ""
 
 
-def _sync_folder(conn, s, folder, domain, mailbox) -> int:
+def _sync_folder(conn, s, folder, domain, mailbox, lock=None) -> int:
     typ, _ = conn.select(f'"{folder}"', readonly=True)
     if typ != "OK":
         return 0  # folder does not exist on this server
@@ -52,7 +52,7 @@ def _sync_folder(conn, s, folder, domain, mailbox) -> int:
                 if p["to"] != mailbox.lower() and not s.query(Address.id).filter(Address.email == p["to"]).first():
                     s.add(Address(email=p["to"]))  # mail to an address we never generated
                 s.add(Message(msgkey=key[:400], folder=folder, to_addr=p["to"],
-                              from_addr=p["from"], subject=p["subject"], text=p["text"],
+                              from_addr=p["from"], subject=p["subject"], text=(lock or (lambda t: t))(p["text"]),
                               code=p["code"], received_at=p["date"]))
                 stored += 1
         set_meta(s, lkey, str(uid))
@@ -60,7 +60,7 @@ def _sync_folder(conn, s, folder, domain, mailbox) -> int:
     return stored
 
 
-def sync(s, host, user, password, domain, folders=("INBOX",), port=993, conn_factory=None) -> int:
+def sync(s, host, user, password, domain, folders=("INBOX",), port=993, conn_factory=None, lock=None) -> int:
     """Pull new mail from the mailbox into the database. Returns how many were stored."""
     conn = (conn_factory or imaplib.IMAP4_SSL)(host, port)
     total = 0
@@ -69,7 +69,7 @@ def sync(s, host, user, password, domain, folders=("INBOX",), port=993, conn_fac
         for folder in folders:
             folder = folder.strip()
             if folder:
-                total += _sync_folder(conn, s, folder, domain, user)
+                total += _sync_folder(conn, s, folder, domain, user, lock)
     finally:
         try:
             conn.logout()

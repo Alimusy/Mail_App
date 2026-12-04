@@ -45,3 +45,8 @@ Account setup and 2 step codes
 Add SECRET_KEY to the secrets first (the Set up tab shows a fresh key to copy). Keep a backup of it.
 Set up tab: shows the next email, a generated password and a box for the 2 step key. Paste the key from Sony's QR screen and the app shows the live code to finish setup. Save account stores the password and key encrypted.
 Accounts tab: open an account to see its password and its live 2 step code, like the Authenticator app.
+
+Safety settings (optional secrets)
+EMAIL_RETENTION_DAYS = "30"   App copies of emails older than this are deleted. 0 keeps them forever.
+IDLE_MINUTES = "30"           Sign out after this long without activity.
+The app will not start without DATABASE_URL, so it can never quietly save to a temporary file.

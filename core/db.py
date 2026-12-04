@@ -101,3 +101,34 @@ def storage_info(session):
     if session.bind.dialect.name != "postgresql":
         return None
     return session.execute(text("SELECT pg_database_size(current_database())")).scalar()
+
+
+OUR_TABLES = {"addresses", "messages", "meta"}
+
+
+def other_tables(session):
+    """Tables in this database that belong to some other app."""
+    return sorted(set(inspect(session.bind).get_table_names()) - OUR_TABLES)
+
+
+def encrypt_old_messages(session, vault, batch: int = 300) -> int:
+    """Encrypt email copies saved before encryption was switched on."""
+    if not vault.ready:
+        return 0
+    rows = (session.query(Message).filter(Message.text != "", ~Message.text.like("enc:%"))
+            .limit(batch).all())
+    for m in rows:
+        m.text = vault.lock_text(m.text)
+    session.commit()
+    return len(rows)
+
+
+def purge_old_messages(session, days: int) -> int:
+    """Delete the app's copies of emails older than `days`. The inbox keeps the originals."""
+    from datetime import timedelta
+    if days <= 0:
+        return 0
+    n = (session.query(Message).filter(Message.received_at < utcnow() - timedelta(days=days))
+         .delete(synchronize_session=False))
+    session.commit()
+    return n

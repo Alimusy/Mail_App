@@ -1,6 +1,6 @@
-streamlit>=1.68
-sqlalchemy
-psycopg[binary]
-pandas
-pyotp
-cryptography
+streamlit==1.68.0
+sqlalchemy==2.1.9
+psycopg[binary]==3.3.9
+pandas==3.0.5
+pyotp==2.12.4
+cryptography==50.0.1
