@@ -867,9 +867,20 @@ with tab_setup:
 
                         html('<div class="eyebrow" style="margin-top:12px">2 &nbsp; Password</div>')
                         st.code(st.session_state[pw_key], language=None)
-                        if st.button("New password", key=f"regen_{cur.id}"):
+                        p1, p2 = st.columns([1, 2])
+                        if p1.button("New password", key=f"regen_{cur.id}"):
                             st.session_state[pw_key] = new_password()
                             st.rerun()
+                        with p2.popover("Type my own", width="stretch"):
+                            own = st.text_input("Your password", key=f"own_pw_{cur.id}",
+                                                placeholder="At least 8 characters, letters and numbers")
+                            ok_own = len(own) >= 8 and any(c.isalpha() for c in own) and any(c.isdigit() for c in own)
+                            if own and not ok_own:
+                                html('<div class="meta" style="color:#b45309">PSN needs at least 8 characters with '
+                                     'letters and numbers.</div>')
+                            if st.button("Use this password", key=f"use_own_{cur.id}", disabled=not ok_own):
+                                st.session_state[pw_key] = own
+                                st.rerun()
 
                         html('<div class="eyebrow" style="margin-top:12px">3 &nbsp; Games on this account</div>')
                         cur_games = G.games_by_account(S, [cur.id]).get(cur.id, [])
@@ -1503,7 +1514,8 @@ def whatsapp_import():
                       "Sent back": local(r["returned_at"], "%d %b %Y") if r.get("returned_at") else "",
                       "Games": ", ".join(r["games"]) if r["games"] else "", "Password": r["password"],
                       "Backup codes": " ".join(codes), "Check": "; ".join(check) or "looks good",
-                      "Note": r.get("note", ""), "State": r["state"], "Sold on": ""})
+                      "Note": "not used before deactivation" if r.get("note") else "",
+                      "State": r["state"], "Sold on": ""})
     html(f'<div class="eyebrow" style="margin-top:14px">{len(rows)} accounts found</div>')
     edited = st.data_editor(
         pd.DataFrame(table), hide_index=True, width="stretch", key=f"wa_table_{n}",
@@ -1535,7 +1547,7 @@ def whatsapp_import():
         for _, r in chosen.iterrows():
             row = IM.check_row({"email": r["Email"], "password": r["Password"], "games": r["Games"].replace(",", ";"),
                                 "status": {"Ready": "ready", "Sold": "sold"}.get(r["State"], "deactivate"),
-                                "sold_on": r["Sold on"]}, taken)
+                                "sold_on": r["Sold on"], "note": r["Note"]}, taken)
             if row["errors"]:
                 problems.append(f'{r["Email"]}: {"; ".join(row["errors"])}')
                 continue
