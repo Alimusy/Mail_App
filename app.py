@@ -26,6 +26,7 @@ from core import codes as BC
 from core import ocr as OCR
 from core import shorthand as SH
 from core import whatsapp as WA
+from core import gauth as GA
 from core.imap_sync import sync
 from core.lifecycle import COOLING, advance, aware, backfill, days_left, progress, set_status
 from core.ui import e, html, pill
@@ -1458,16 +1459,110 @@ def whatsapp_import():
         st.rerun()
 
 
+def gauth_import():
+    if st.session_state.get("ga_msg"):
+        st.success(st.session_state.pop("ga_msg"))
+    if not VAULT.ready:
+        vault_setup_notice()
+        return
+    html('<div class="meta" style="margin-bottom:8px">On the iPhone with the accounts: open Google Authenticator, '
+         'tap the menu, then <b>Transfer accounts</b> and <b>Export accounts</b>. Tick the PlayStation accounts and '
+         'tap Next. Screenshot every QR code it shows (it says 1 of 3, 2 of 3 and so on) and upload them all here. '
+         'Each key is matched to its account by email. Delete the screenshots afterwards: they unlock every '
+         'account in them.</div>')
+    n = st.session_state.get("ga_n", 0)
+    shots = st.file_uploader("Export QR screenshots", type=["png", "jpg", "jpeg", "webp", "heic"],
+                             accept_multiple_files=True, key=f"ga_up_{n}", label_visibility="collapsed")
+    if not shots:
+        return
+    cache = st.session_state.setdefault("ga_cache", {})
+    entries, batches, no_qr = {}, set(), []
+    for f in shots:
+        if f.file_id not in cache:
+            try:
+                cache[f.file_id] = GA.read_image(f.getvalue())
+            except Exception:
+                cache[f.file_id] = {"entries": [], "batches": [], "qr_found": False}
+        r = cache[f.file_id]
+        if not r["qr_found"]:
+            no_qr.append(f.name)
+        batches.update(r["batches"])
+        for en in r["entries"]:
+            entries.setdefault(en["secret"], en)
+    if no_qr:
+        st.warning("No QR code found in: " + ", ".join(no_qr) + ". Take the screenshot again with the whole QR code visible.")
+    if batches:
+        size = max(b[1] for b in batches)
+        missing = [str(i + 1) for i in range(size) if i not in {b[0] for b in batches}]
+        if missing:
+            st.warning(f"Export has {size} QR codes and {', '.join(missing)} of {size} "
+                       f"{'is' if len(missing) == 1 else 'are'} missing. Add those screenshots too.")
+    if not entries:
+        return
+
+    by_email = {a.email: a for a in S.query(Address).filter(Address.email.in_([x["email"] for x in entries.values() if x["email"]]))}
+    table = []
+    for en in entries.values():
+        acc = by_email.get(en["email"])
+        saved = VAULT.unlock(acc.totp_enc) if acc else ""
+        if not en["usable"]:
+            note, default = f'not a 6 digit time code ({en["type"]}, {en["algorithm"]}, {en["digits"]} digits)', False
+        elif not en["email"]:
+            note, default = "no email in its name", False
+        elif not acc:
+            note, default = "not in the app", False
+        elif saved == en["secret"]:
+            note, default = "already saved", False
+        elif saved:
+            note, default = "replaces a different saved key", False
+        else:
+            note, default = "ready", True
+        table.append({"Save": default, "secret": en["secret"], "Email": en["email"] or "",
+                      "Name in Authenticator": en["name"], "Code now": live_code(en["secret"])[0] if en["usable"] else "",
+                      "Note": note})
+    html(f'<div class="eyebrow" style="margin-top:12px">{len(table)} keys found</div>')
+    edited = st.data_editor(pd.DataFrame(table), hide_index=True, width="stretch", key=f"ga_tbl_{n}",
+                            disabled=["Email", "Name in Authenticator", "Code now", "Note"],
+                            column_config={"secret": None, "Save": st.column_config.CheckboxColumn(width=60)})
+    html('<div class="meta">"Code now" should match the code Google Authenticator shows for that account '
+         'right now. That proves the key was read correctly.</div>')
+    add_missing = st.checkbox("Also add the accounts that are not in the app yet (without password or games)",
+                              key=f"ga_add_{n}")
+    chosen = edited[edited["Save"] | (add_missing & (edited["Note"] == "not in the app"))]
+    if st.button(f"Save {len(chosen)} key(s)", type="primary", disabled=chosen.empty):
+        saved_n = 0
+        for _, r in chosen.iterrows():
+            if not r["Email"]:
+                continue
+            acc = S.query(Address).filter(Address.email == r["Email"]).first()
+            if not acc:
+                acc = Address(email=r["Email"], account_created_at=utcnow())
+                S.add(acc)
+                S.flush()
+            acc.totp_enc = VAULT.lock(r["secret"])
+            acc.account_created_at = acc.account_created_at or utcnow()
+            saved_n += 1
+        S.commit()
+        st.session_state.pop("key_check", None)
+        st.session_state.pop("ga_cache", None)
+        st.session_state.ga_n = n + 1
+        st.session_state.ga_msg = (f"Saved {saved_n} key(s). These accounts now show a live 2 step code. "
+                                   "Delete the export screenshots from the phone.")
+        st.rerun()
+
+
 with tab_gen:
     if showing(tab_gen):
-        add_mode = st.segmented_control("Add", ["Make new emails", "From WhatsApp", "Add one existing account",
-                                                "Import many"],
+        add_mode = st.segmented_control("Add", ["Make new emails", "From WhatsApp", "From Google Authenticator",
+                                                "Add one existing account", "Import many"],
                                         default="Make new emails", key="add_mode",
                                         label_visibility="collapsed") or "Make new emails"
     if showing(tab_gen) and add_mode == "Add one existing account":
         add_existing_form()
     elif showing(tab_gen) and add_mode == "From WhatsApp":
         whatsapp_import()
+    elif showing(tab_gen) and add_mode == "From Google Authenticator":
+        gauth_import()
     elif showing(tab_gen) and add_mode == "Import many":
         import_many()
     elif showing(tab_gen):

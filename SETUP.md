@@ -71,3 +71,6 @@ Accounts can hold PSN backup codes. Each works once: quick find and the account 
 Add tab, "From WhatsApp": export the chat with media from WhatsApp and upload the zip. Every message with an email, games and password is paired with the screenshot sent after it, and the backup codes are read from it. Codes the app is unsure of are listed under Check. Fix anything in the table, then Import.
 Game codes: short codes like gwmk11 are split into pieces (gw + mk11). Say what each piece means once in the "Game codes" list.
 packages.txt installs the text readers on Streamlit Cloud; the first screenshot read after a reboot takes a little longer.
+
+Keys from Google Authenticator
+Add tab, "From Google Authenticator": in Authenticator, menu, Transfer accounts, Export accounts, pick the PlayStation accounts, screenshot every QR code, upload them all. Keys are matched to accounts by the email in their name. "Code now" should match Authenticator, which proves the key was read right. Accounts with a key show a live 2 step code that never runs out. Delete the screenshots afterwards.
