@@ -263,5 +263,29 @@ def test_whatsapp_paste_import_with_screenshot():
     assert games_by_account(s)[a1.id] == ["God of War", "Mortal Kombat 11"]
     assert v.unlock(a1.password_enc) == "Secret123" and counts(s, [a1.id])[a1.id] == (10, 10)
     assert next_code(s, v, a1.id)[1] == "Tq7mRb"
-    assert counts(s, [a2.id]) == {} and a2.status == "available"
+    assert counts(s, [a2.id]) == {} and a2.status == "pending_deactivation"  # WhatsApp accounts arrive due
     s.close()
+
+
+def test_mark_all_done_and_running_low_list():
+    from core.accounts import Vault
+    from core.codes import mark_used, next_code, set_codes
+    from core.db import Address, utcnow
+    at = make().run()
+    at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
+    s = db(); v = Vault(os.environ["SECRET_KEY"])
+    for i in range(3):
+        s.add(Address(email=f"due{i}@x.org", status="pending_deactivation", account_created_at=utcnow(),
+                      delivered_at=utcnow(), cool_until=utcnow()))
+    low = Address(email="low@x.org", status="available", account_created_at=utcnow()); s.add(low); s.flush()
+    set_codes(s, v, low, ["AAA111", "BBB222"]); s.commit()
+    s.close()
+    at.run()
+    assert not at.exception, at.exception
+    at.checkbox(key="deact_all_ok").check(); at.run()
+    at.button(key="deact_all").click(); at.run()
+    assert not at.exception, at.exception
+    assert count("pending_deactivation") == 0 and count("available") == 4
+    at.text_input(key="quick_find").set_value("low@x.org"); at.run()
+    assert not at.exception, at.exception
+    assert any(ex.label == "Switch to Authenticator" for ex in at.expander)

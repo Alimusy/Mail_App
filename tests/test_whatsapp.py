@@ -47,3 +47,12 @@ def test_two_accounts_in_one_message_and_pasted_fallback():
     assert [a["email"] for a in accounts_in("a@x.org gw p1\nb@x.org gt p2")] == ["a@x.org", "b@x.org"]
     rows, images = read_pasted("a@x.org gw p1\nb@x.org gt p2", [b"one"])
     assert rows[0]["image"] == "screenshot 1" and rows[1]["image"] is None and images == {"screenshot 1": b"one"}
+
+
+def test_message_dates_are_kept():
+    rows = pair(messages(IOS))
+    assert rows[0]["sent_at"].strftime("%Y-%m-%d %H:%M") == "2026-12-07 16:41"
+    rows = pair(messages("12/25/2026, 9:05 PM - Bro: q@x.org gw pw1\n"))  # a US style phone
+    assert rows[0]["sent_at"].strftime("%Y-%m-%d %H:%M") == "2026-12-25 21:05"
+    rows = pair(messages("[03/07/26, 08:15:00] Bro: r@x.org gw pw2\n"))
+    assert rows[0]["sent_at"].strftime("%Y-%m-%d") == "2026-07-03"

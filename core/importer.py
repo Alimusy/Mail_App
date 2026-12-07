@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from .accounts import clean_totp
 from .db import Address, utcnow
 from . import games as G
-from .lifecycle import set_status
+from .lifecycle import add_months, set_status
 from .sales import clean_phone, parse_price, record_sale
 
 LAGOS = ZoneInfo("Africa/Lagos")
@@ -101,8 +101,14 @@ def add_account(s, vault, row: dict, months: int = 6) -> Address:
             record_sale(s, a, row.get("games_list", []), row.get("customer", ""), clean_phone(row.get("phone", "")),
                         parse_price(row.get("price", "")), "", when=when)
     elif status == "pending_deactivation":
-        when = row.get("sold_at") or utcnow()
-        set_status(a, "delivered", months, delivered_on=when)
+        due = row.get("due_at")
+        if row.get("sold_at"):
+            set_status(a, "delivered", months, delivered_on=row["sold_at"])
+        elif due:  # only the due date is known: the sale was `months` before it
+            set_status(a, "delivered", months, delivered_on=add_months(due, -months))
+            a.cool_until = due  # exactly the day it became due
+        else:
+            set_status(a, "delivered", months, delivered_on=utcnow())
         a.status = "pending_deactivation"
     return a
 

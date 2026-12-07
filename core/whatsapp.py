@@ -2,6 +2,10 @@
 import io
 import re
 import zipfile
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+LAGOS = ZoneInfo("Africa/Lagos")
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp", ".heic")
@@ -11,6 +15,27 @@ HEADER = re.compile(r"^‎?\[?(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}),? (\d{1,2}:\d{
 ATTACH_IOS = re.compile(r"<attached: ([^>]+)>")
 ATTACH_ANDROID = re.compile(r"([\w\-. ]+\.(?:jpe?g|png|webp|heic)) \((?:file attached|fichier joint|archivo adjunto)\)", re.I)
 INVISIBLE = "‎‏‪‬﻿"
+
+
+def _when(date_s: str, time_s: str):
+    """WhatsApp writes dates the way the phone is set. Nigerian phones use day/month/year."""
+    parts = re.split(r"[/.\-]", date_s)
+    try:
+        d, m, y = (int(x) for x in parts)
+        if m > 12 and d <= 12:  # a US style phone: month/day/year
+            d, m = m, d
+        if y < 100:
+            y += 2000
+        t = time_s.strip().upper()
+        pm, am = t.endswith("PM"), t.endswith("AM")
+        hh, mm = (int(x) for x in re.sub(r"[^\d:]", "", t).split(":")[:2])
+        if pm and hh < 12:
+            hh += 12
+        if am and hh == 12:
+            hh = 0
+        return datetime(y, m, d, hh, mm, tzinfo=LAGOS)
+    except (ValueError, TypeError):
+        return None
 
 
 def _clean(t: str) -> str:
@@ -27,7 +52,8 @@ def messages(chat_text: str) -> list[dict]:
             text = m.group(4)
             att = ATTACH_IOS.search(text) or ATTACH_ANDROID.search(text)
             out.append({"sender": m.group(3).strip(), "text": "" if att else text,
-                        "attachment": att.group(1).strip() if att else None})
+                        "attachment": att.group(1).strip() if att else None,
+                        "sent_at": _when(m.group(1), m.group(2))})
         elif out and line:
             out[-1]["text"] = (out[-1]["text"] + "\n" + line).strip()
     return out
@@ -59,6 +85,7 @@ def pair(msgs: list[dict]) -> list[dict]:
             waiting = []  # a new account message closes any account still waiting for a screenshot
             for a in accs:
                 a["image"] = None
+                a["sent_at"] = msg.get("sent_at")
                 rows.append(a)
                 waiting.append(a)
     return rows
@@ -85,6 +112,8 @@ def read_pasted(text: str, screenshots: list[bytes]) -> tuple[list[dict], dict]:
     """Fallback without an export: pasted messages plus screenshots in the same order."""
     rows = accounts_in(text or "")
     images = {}
+    for row in rows:
+        row["sent_at"] = None
     for i, (row, img) in enumerate(zip(rows, screenshots)):
         name = f"screenshot {i + 1}"
         row["image"] = name

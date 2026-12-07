@@ -412,6 +412,36 @@ def pick_ready(query, wanted, exact):
     return (rows[0] if rows else None), len(rows)
 
 
+def switch_to_authenticator(acc, key):
+    """Save a 2 step key when an account moves from backup codes to Google Authenticator."""
+    with st.expander("Switch to Authenticator", expanded=False):
+        html('<div class="meta">On PSN, turn on 2 step verification with an authenticator app. When it shows the QR code, '
+             'take a screenshot and upload it here (or copy the key under it). Add it to Google Authenticator too, '
+             'then type the code this app shows to finish on PSN.</div>')
+        shot = st.file_uploader("QR screenshot", type=["png", "jpg", "jpeg", "webp"], key=f"sw_shot_{key}_{acc.id}",
+                                label_visibility="collapsed")
+        typed = st.text_input("Or the key", key=f"sw_key_{key}_{acc.id}", type="password",
+                              placeholder="Or paste the key under the QR code")
+        found = clean_totp(typed)
+        if shot and not found:
+            try:
+                usable = [x for x in GA.read_image(shot.getvalue())["entries"] if x["usable"]]
+                found = usable[0]["secret"] if usable else ""
+            except Exception:
+                found = ""
+            if not found:
+                st.warning("No 2 step QR code found in that picture. Paste the key instead.")
+        if (typed or shot) and found:
+            live_totp(found, "Type this on PSN to finish")
+            if st.button("Save key", type="primary", key=f"sw_save_{key}_{acc.id}"):
+                acc.totp_enc = VAULT.lock(found)
+                S.commit()
+                st.toast(f"{acc.email} now has live 2 step codes.")
+                st.rerun()
+        elif typed and not found:
+            st.warning("That does not look like a 2 step key.")
+
+
 def backup_code_box(acc, key):
     """Next unused backup code for an account, with a button to mark it given."""
     left, total = BC.counts(S, [acc.id]).get(acc.id, (0, 0))
@@ -420,11 +450,16 @@ def backup_code_box(acc, key):
     bc, code = BC.next_code(S, VAULT, acc.id)
     html(f'<div class="eyebrow" style="margin-top:10px">Next backup code · {left} of {total} left</div>')
     if not bc:
-        st.warning("All backup codes are used. Get new ones from PlayStation and add them under Edit.")
+        st.warning("All backup codes are used.")
+        if not acc.totp_enc:
+            switch_to_authenticator(acc, key)
         return True
     st.code(code, language=None)
     if left <= BC.LOW:
-        html(f'<div class="meta" style="color:#b45309">Only {left} left. Get new codes from PlayStation soon.</div>')
+        html(f'<div class="meta" style="color:#b45309">Only {left} left.'
+             f'{" Switch this account to Authenticator soon." if not acc.totp_enc else ""}</div>')
+        if not acc.totp_enc:
+            switch_to_authenticator(acc, key)
     if st.button("Mark this code as given", key=f"bc_used_{key}_{acc.id}"):
         BC.mark_used(S, bc)
         S.commit()
@@ -580,16 +615,49 @@ with tab_today:
             with st.container(border=True):
                 if not pend:
                     html('<div class="empty">Nothing to deactivate.</div>')
-                for a in pend:
+                else:
+                    html(f'<div class="meta" style="margin-bottom:4px">{len(pend)} waiting. Sign in to each on PSN, '
+                         'deactivate it, then press Done.</div>')
+                for a in pend[:30]:
                     c1, c2 = st.columns([4, 1], vertical_alignment="center")
                     html(f'<div class="addr" style="font-size:13.5px">{e(a.email)}</div>'
-                         f'<div class="meta">{e(games_text(pend_games.get(a.id)))} · used {e(day(a.delivered_at))}</div>', c1)
+                         f'<div class="meta">{e(games_text(pend_games.get(a.id)))} · due {e(day(a.cool_until))}</div>', c1)
                     if c2.button("Done", key=f"deact_{a.id}", help="Deactivated on PSN. Return it to the pool.",
                                  width="stretch"):
                         set_status(a, "available", MONTHS)
                         S.commit()
                         st.toast(f"{a.email} is ready to sell again.")
                         st.rerun()
+                if len(pend) > 30:
+                    html(f'<div class="meta">and {len(pend) - 30} more. Use quick find for a specific one.</div>')
+                if len(pend) > 1:
+                    with st.expander(f"Mark all {len(pend)} as done"):
+                        html('<div class="meta">Only after you have deactivated every one of them on PSN.</div>')
+                        sure_all = st.checkbox(f"Yes, all {len(pend)} are deactivated", key="deact_all_ok")
+                        if st.button("Mark all done", disabled=not sure_all, key="deact_all"):
+                            for a in pend:
+                                set_status(a, "available", MONTHS)
+                            S.commit()
+                            st.toast(f"{len(pend)} accounts are ready to sell again.")
+                            st.rerun()
+
+            low_rows = [(a, BC.counts(S, [a.id]).get(a.id, (0, 0))) for a in
+                        S.query(Address).filter(Address.status != "pending_deactivation", ((Address.totp_enc == "") | Address.totp_enc.is_(None)),
+                                                Address.id.in_(select(BC.BackupCode.address_id).where(
+                                                    BC.BackupCode.used_at.is_(None)).group_by(BC.BackupCode.address_id)
+                                                    .having(func.count() <= BC.LOW))).all()]
+            out_rows = (S.query(Address).filter(Address.status != "pending_deactivation", ((Address.totp_enc == "") | Address.totp_enc.is_(None)),
+                                                Address.id.in_(select(BC.BackupCode.address_id)),
+                                                ~Address.id.in_(select(BC.BackupCode.address_id).where(
+                                                    BC.BackupCode.used_at.is_(None)))).all())
+            if low_rows or out_rows:
+                html('<div class="eyebrow" style="margin-top:22px">Backup codes running out</div>')
+                html("".join(
+                    f'<div class="row"><span class="addr" style="font-size:13.5px">{e(a.email)}</span>'
+                    f'<span class="r" style="color:#b45309">{"none left" if a in out_rows else f"{c[0]} left"}</span></div>'
+                    for a, c in [(x, (0, 0)) for x in out_rows] + low_rows))
+                html('<div class="meta">Set up Google Authenticator on these before customers run out. '
+                     'Find one with quick find and use "Switch to Authenticator".</div>')
 
             html('<div class="eyebrow" style="margin-top:22px">Cooldown ending in 14 days</div>')
             soon = (S.query(Address).filter(Address.status.in_(COOLING), Address.cool_until <= soon_cut)
@@ -1419,23 +1487,27 @@ def whatsapp_import():
             if unsure:
                 check.append("check " + ", ".join(unsure))
         table.append({"Import": r["email"] not in existing, "Email": r["email"],
+                      "Sent on": local(r["sent_at"], "%d %b %Y") if r.get("sent_at") else "",
                       "Games": ", ".join(r["games"]) if r["games"] else "", "Password": r["password"],
                       "Backup codes": " ".join(codes), "Check": "; ".join(check) or "looks good",
-                      "State": "Ready", "Sold on": ""})
+                      "State": "Deactivate", "Sold on": ""})
     html(f'<div class="eyebrow" style="margin-top:14px">{len(rows)} accounts found</div>')
     edited = st.data_editor(
         pd.DataFrame(table), hide_index=True, width="stretch", key=f"wa_table_{n}",
-        disabled=["Email", "Check"],
+        disabled=["Email", "Sent on", "Check"],
         column_config={"Import": st.column_config.CheckboxColumn(width=60),
                        "State": st.column_config.SelectboxColumn(options=["Ready", "Sold", "Deactivate"], width="small"),
                        "Sold on": st.column_config.TextColumn(help="For sold accounts, e.g. 15/09/2026"),
                        "Check": st.column_config.TextColumn(width="large")})
-    html('<div class="meta">Fix anything flagged in Check right in the table: codes, games (separate with commas), '
-         'password or state. Untick a row to skip it.</div>')
+    html('<div class="meta">Accounts sent on WhatsApp are due for deactivation, so they come in as <b>Deactivate</b>, '
+         'with the message date as the day they became due. Set a row to <b>Ready</b> if you already deactivated it. '
+         'Fix anything flagged in Check right in the table: codes, games (separate with commas), password or state. '
+         'Untick a row to skip it.</div>')
     chosen = edited[edited["Import"]]
     if st.button(f"Import {len(chosen)} account(s)", type="primary", disabled=chosen.empty):
         done, problems = 0, []
         taken = {x for (x,) in S.query(Address.email)}
+        sent = {r["email"]: r.get("sent_at") for r in rows}
         for _, r in chosen.iterrows():
             row = IM.check_row({"email": r["Email"], "password": r["Password"], "games": r["Games"].replace(",", ";"),
                                 "status": {"Ready": "ready", "Sold": "sold"}.get(r["State"], "deactivate"),
@@ -1443,6 +1515,8 @@ def whatsapp_import():
             if row["errors"]:
                 problems.append(f'{r["Email"]}: {"; ".join(row["errors"])}')
                 continue
+            if r["State"] == "Deactivate" and not row["sold_at"] and sent.get(row["email"]):
+                row["due_at"] = sent[row["email"]].astimezone(timezone.utc)
             acc = IM.add_account(S, VAULT, row, MONTHS)
             codes = OCR.parse_typed_codes(r["Backup codes"])
             if codes:

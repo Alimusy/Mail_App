@@ -51,3 +51,14 @@ def test_old_sale_moves_to_deactivate_when_six_months_are_up():
     import_rows(s, v, read_csv(f"email,status,sold_on\nold@x.org,sold,{old}\n", set()))
     assert advance(s) == 1
     assert s.query(Address).filter_by(email="old@x.org").one().status == "pending_deactivation"
+
+
+def test_due_date_from_whatsapp_sets_the_dates():
+    from datetime import datetime, timezone
+    from core.importer import add_account, check_row
+    s, v = make_session_factory("sqlite://")(), Vault(new_key())
+    row = check_row({"email": "due@x.org", "status": "deactivate"}, set())
+    row["due_at"] = datetime(2026, 12, 7, 15, 41, tzinfo=timezone.utc)
+    a = add_account(s, v, row, 6); s.commit()
+    assert a.status == "pending_deactivation"
+    assert a.cool_until.strftime("%Y-%m-%d") == "2026-12-07" and a.delivered_at.strftime("%Y-%m-%d") == "2026-06-07"
