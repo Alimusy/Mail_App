@@ -60,3 +60,8 @@ Today: pick what the customer wants, and optionally "Exactly these games", to ge
 Quick find and sales
 The search bar above the tabs finds an account by email, Online ID, customer name or WhatsApp number, and shows its password, live 2 step code, latest Sony code and who bought it.
 When you press Mark delivered, open "Customer details" to record the name, WhatsApp number and price. The Sales tab shows totals for today, this week, this month and all time, every sale (editable), each customer's purchases, and a CSV download. Sales are included in backups.
+
+Adding accounts you already have
+Add tab, "Add one existing account": email (any provider), password, 2 step key, Online ID, games, and whether it is ready, sold (with the date) or due for deactivation.
+Add tab, "Import many": download the template, fill it in Google Sheets or Excel, download as CSV and upload. Every row is checked before anything is saved; rows with problems are skipped and listed. Delete the CSV afterwards, since it holds passwords.
+Accounts on Gmail, Yahoo or other providers can be tracked, but the app cannot read their emails; only moskiventures.org mail reaches the inbox.

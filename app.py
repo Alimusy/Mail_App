@@ -21,6 +21,7 @@ from core.db import (STATUSES, Address, Message, Sale, encrypt_old_messages, get
                      other_tables, purge_old_messages,
                      migrate, set_meta, storage_info, utcnow)
 from core.gen import generate
+from core import importer as IM
 from core.imap_sync import sync
 from core.lifecycle import COOLING, advance, aware, backfill, days_left, progress, set_status
 from core.ui import e, html, pill
@@ -499,7 +500,7 @@ if qf.strip():
     st.write("")
 
 tab_today, tab_games, tab_setup, tab_mail, tab_acc, tab_sales, tab_gen, tab_store = st.tabs(
-    ["Today", "Games", "Set up", "Inbox", "Accounts", "Sales", "Generate", "Backup"],
+    ["Today", "Games", "Set up", "Inbox", "Accounts", "Sales", "Add", "Backup"],
     key="main_tab", on_change="rerun")
 ALL_TABS = cfg("EAGER_TABS") == "1"  # tests render every tab; the live app only builds the one you see
 
@@ -592,7 +593,7 @@ def open_folder(kind, ref, title):
 
 def folder_grid(items, kind):
     if not items:
-        html('<div class="empty">Nothing here yet. Tag accounts with games in Set up, Generate or Accounts.</div>')
+        html('<div class="empty">Nothing here yet. Tag accounts with games in Set up, Add or Accounts.</div>')
         return
     cols = st.columns(3, gap="small")
     for i, it in enumerate(items):
@@ -749,7 +750,7 @@ with tab_setup:
                 uq = uq.filter(Address.id.in_(ids_with_games([su_game])))
             pool = uq.order_by(Address.id).limit(200).all()
             if not pool:
-                html('<div class="empty">Every email is set up. Make more in the Generate tab.</div>')
+                html('<div class="empty">Every email is set up. Make more in the Add tab.</div>')
             else:
                 ids = [a.id for a in pool]
                 if st.session_state.get("setup_id") not in ids:
@@ -906,7 +907,7 @@ with tab_acc:
         acc_games = G.games_by_account(S, [a.id for a in addrs])
 
         if not addrs:
-            html('<div class="empty">Nothing matches. Make addresses in Generate.</div>')
+            html('<div class="empty">Nothing matches. Make addresses in the Add tab.</div>')
         if addrs and PHONE:
             html("".join(
                 f'<div class="row" style="display:block"><div class="addr" style="font-size:13px">{e(a.email)}</div>'
@@ -1146,8 +1147,97 @@ with tab_sales:
 
 # ---------- generate ----------
 
+def add_existing_form():
+    if st.session_state.get("add_msg"):
+        st.success(st.session_state.pop("add_msg"))
+    if not VAULT.ready:
+        vault_setup_notice()
+        return
+    html('<div class="meta" style="margin-bottom:8px">For an account made before you started using the app. '
+         'If it was sold already, give the date it was sold so the 6 month timer counts from then.</div>')
+    with st.form("add_one", border=True, clear_on_submit=True):
+        email = st.text_input("Email", placeholder="name@moskiventures.org or any other email")
+        f1, f2 = st.columns(2)
+        pw = f1.text_input("Password", type="password")
+        psn = f2.text_input("Online ID", placeholder="Optional", max_chars=40)
+        key_raw = st.text_input("2 step key", type="password", placeholder="Optional, the key under the QR code")
+        games = st.multiselect("Games", GAME_NAMES, accept_new_options=True, placeholder="Pick or type games")
+        state = st.radio("Right now it is", ["Ready to sell", "Sold", "Due for deactivation"], horizontal=True)
+        s1, s2 = st.columns(2)
+        sold_on = s1.date_input("Date it was sold", value=None, help="Leave empty if not sold")
+        cust = s2.text_input("Customer", placeholder="Optional")
+        s3, s4 = st.columns(2)
+        phone = s3.text_input("WhatsApp", placeholder="Optional")
+        price = s4.text_input("Price (₦)", placeholder="Optional")
+        submitted = st.form_submit_button("Add account", type="primary", width="stretch")
+    if submitted:
+        row = IM.check_row({"email": email, "password": pw, "two_step_key": key_raw, "online_id": psn,
+                            "games": "; ".join(games),
+                            "status": {"Ready to sell": "ready", "Sold": "sold"}.get(state, "deactivate"),
+                            "sold_on": sold_on.isoformat() if sold_on else "", "customer": cust,
+                            "phone": phone, "price": price}, {e for (e,) in S.query(Address.email)})
+        if row["errors"]:
+            st.error("Not added: " + "; ".join(row["errors"]) + ".")
+        else:
+            IM.import_rows(S, VAULT, [row], MONTHS)
+            advance(S)
+            st.session_state.pop("key_check", None)
+            st.session_state.add_msg = f"{row['email']} added."
+            st.rerun()
+
+
+def import_many():
+    html('<div class="meta" style="margin-bottom:8px">1. Download the template and open it in Google Sheets or Excel. '
+         '2. Fill one row per account (separate several games with ;). '
+         '3. Download it as CSV and upload it here. You will see a check of every row before anything is saved.</div>')
+    if st.session_state.get("import_msg"):
+        st.success(st.session_state.pop("import_msg"))
+    st.download_button("Download template", IM.TEMPLATE, file_name="moski-accounts-template.csv", mime="text/csv")
+    up = st.file_uploader("CSV file", type=["csv"], label_visibility="collapsed",
+                          key=f"import_file_{st.session_state.get('import_n', 0)}")
+    if not up:
+        return
+    try:
+        text = up.getvalue().decode("utf-8")
+    except UnicodeDecodeError:
+        text = up.getvalue().decode("latin-1")
+    rows = IM.read_csv(text, {e for (e,) in S.query(Address.email)})
+    if not rows:
+        st.warning("That file has no rows. Check it has the header line from the template.")
+        return
+    good = [r for r in rows if not r["errors"]]
+    bad = [r for r in rows if r["errors"]]
+    st.dataframe(pd.DataFrame([{
+        "Email": r["email"], "State": {"available": "Ready", "delivered": "Sold",
+                                       "pending_deactivation": "Deactivate"}[r["status_code"]],
+        "Games": ", ".join(r["games_list"]), "Sold on": r["sold_on"],
+        "Password": "yes" if r["password"] else "", "2 step key": "yes" if r["totp"] else "",
+        "Problem": "; ".join(r["errors"]),
+    } for r in rows]), hide_index=True, width="stretch")
+    html(f'<div class="meta">{len(good)} ready to import{f", {len(bad)} will be skipped (see Problem)" if bad else ""}.</div>')
+    if good and not VAULT.ready and any(r["password"] or r["totp"] for r in good):
+        vault_setup_notice()
+        return
+    if st.button(f"Import {len(good)} account(s)", type="primary", disabled=not good):
+        n = IM.import_rows(S, VAULT, rows, MONTHS)
+        advance(S)
+        st.session_state.pop("key_check", None)
+        st.session_state.import_n = st.session_state.get("import_n", 0) + 1  # clears the uploaded file
+        st.session_state.import_msg = (f"Imported {n} account(s). Delete the CSV file from your phone or computer "
+                                       "now, because it holds passwords in plain text.")
+        st.rerun()
+
+
 with tab_gen:
     if showing(tab_gen):
+        add_mode = st.segmented_control("Add", ["Make new emails", "Add one existing account", "Import many"],
+                                        default="Make new emails", key="add_mode",
+                                        label_visibility="collapsed") or "Make new emails"
+    if showing(tab_gen) and add_mode == "Add one existing account":
+        add_existing_form()
+    elif showing(tab_gen) and add_mode == "Import many":
+        import_many()
+    elif showing(tab_gen):
         g_left, g_right = st.columns([1, 1.2], gap="large")
         with g_left:
             with st.form("gen", border=True):

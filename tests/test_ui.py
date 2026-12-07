@@ -205,3 +205,25 @@ def test_only_the_open_tab_is_built():
     labels = [b.label for b in at.button]
     assert "Generate addresses" not in labels   # Generate tab is closed, so not built
     assert not any(t.key == "bk_pw" for t in at.text_input)  # nor Backup
+
+
+def test_add_one_existing_sold_account():
+    at = make().run()
+    at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
+    at.segmented_control(key="add_mode").set_value("Add one existing account"); at.run()
+    form_inputs = {t.label: t for t in at.text_input}
+    form_inputs["Email"].set_value("old.account@gmail.com")
+    form_inputs["Password"].set_value("OldPass123")
+    form_inputs["Customer"].set_value("Musa")
+    form_inputs["Price (₦)"].set_value("12000")
+    [r for r in at.radio if r.label == "Right now it is"][0].set_value("Sold")
+    from datetime import date
+    [d for d in at.date_input if d.label == "Date it was sold"][0].set_value(date(2026, 3, 1))
+    btn(at, "Add account").click(); at.run()
+    assert not at.exception, at.exception
+    from core.db import Address, Sale
+    s = db()
+    a = s.query(Address).filter_by(email="old.account@gmail.com").one()
+    assert a.status == "pending_deactivation"   # sold in March, so 6 months are already up
+    assert s.query(Sale).one().customer == "Musa"
+    s.close()
