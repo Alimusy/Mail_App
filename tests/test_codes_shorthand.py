@@ -32,3 +32,11 @@ def test_shorthand_saved_in_app():
     s = make_session_factory("sqlite://")()
     save(s, {"GW": "God of War", "mk 11": "Mortal Kombat 11", "x": ""})
     assert load(s) == {"gw": "God of War", "mk11": "Mortal Kombat 11"}
+
+
+def test_business_codes_are_built_in():
+    assert split("gtgwmkxl", {}) == (["GTA V", "God of War", "Mortal Kombat XL"], "")
+    assert split("allmk11", {}) == (["All", "Mortal Kombat 11"], "")
+    assert split("codassvalwatl", {})[0] == ["Call of Duty Cold War", "Assassin's Creed Valhalla", "Watch Dogs Legion"]
+    assert split("specialpack3", {}) == (["Special Pack 3"], "")
+    assert split("fc26gtmk11nfs", {})[1] == ""

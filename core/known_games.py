@@ -1,11 +1,14 @@
-"""Full game names (and common misspellings) the app understands without anyone setting them up.
+"""Game names, misspellings and the business's own short codes, understood without anyone setting them up.
 
-Keys are written the way people type them in a chat with spaces removed. Short codes your brother invented
-(gt, gw, all and so on) are not here: those are set once in the app, because only he knows what they mean."""
+Keys are written the way people type them in a chat with spaces removed. Codes set in the app's Game codes
+table still win over these."""
 from .shorthand import norm
 
 _NAMES = {
-    "Mortal Kombat XL": ["mortalkombatxl", "mkxl"],
+    "Mortal Kombat XL": ["mortalkombatxl", "mkxl", "mxl", "mkl"],
+    "Mortal Kombat X": ["mortalkombatx", "mkx"],
+    # "all" is a label the business uses as it is: allmk11 is All plus Mortal Kombat 11.
+    "All": ["all"],
     "Mortal Kombat 11": ["mortalkombat11", "motalkombat11", "mk11"],
     "Mortal Kombat 1": ["mortalkombat1", "mortalkombatone"],
     "Mortal Kombat 1 Definitive Edition": ["mortalkombatonedefiniteedition", "mortalkombat1definitiveedition"],
@@ -15,21 +18,21 @@ _NAMES = {
     "EA Sports FC 27": ["fc27"],
     "FIFA 23": ["f23", "fifa23"],
     "eFootball PES 2021": ["pes21"],
-    "GTA V": ["gta5", "gtav", "gta5ps5"],
+    "GTA V": ["gta5", "gtav", "gta5ps5", "gt"],
     "GTA VI": ["gta6"],
     "Call of Duty Vanguard": ["callofdutyvanguard"],
-    "Call of Duty Cold War": ["callofdutycoldwar", "callofdutycold"],
+    "Call of Duty Cold War": ["callofdutycoldwar", "callofdutycold", "cod"],
     "Call of Duty Black Ops III": ["callofdutyblackops3", "blackops3"],
     "Call of Duty Modern Warfare": ["callofdutymodernwarfare"],
     "Call of Duty Modern Warfare II": ["callofdutymodernwarfare2", "callofdutymodern2"],
     "Call of Duty Modern Warfare III": ["callofdutymodernwarfare3"],
-    "Assassin's Creed Valhalla": ["assassinscreedvalhalla", "assasinscreedvalhalla"],
+    "Assassin's Creed Valhalla": ["assassinscreedvalhalla", "assasinscreedvalhalla", "assval", "ass"],
     "Assassin's Creed Mirage": ["assassinscreedmirage"],
     "Assassin's Creed Shadows": ["assassincreedshadow", "assassinscreedshadows"],
-    "Watch Dogs Legion": ["watchdogslegion"],
-    "Need for Speed Payback": ["needforspeedpayback", "nfspayback"],
+    "Watch Dogs Legion": ["watchdogslegion", "watl", "wat"],
+    "Need for Speed Payback": ["needforspeedpayback", "nfspayback", "nfs"],
     "Need for Speed Unbound": ["needforspeedunbound"],
-    "God of War": ["godofwar"],
+    "God of War": ["godofwar", "gw"],
     "God of War Ragnarok": ["godofwarragnarok"],
     "Marvel's Spider-Man 2": ["spiderman2"],
     "Marvel's Spider-Man: Miles Morales": ["spidermanmorales", "spidermanmilesmorales"],
@@ -64,8 +67,24 @@ _NAMES = {
     "Gotham Knights": ["gothamknights"],
     "Sifu": ["sifu"],
     "Injustice 2": ["injustice2"],
+    # Special packs keep their names; the business knows what is in each.
+    "Special Pack": ["specialpack", "specialpackage", "special"],
+    "Special Pack 2": ["specialpack2"],
+    "Special Pack 3": ["specialpack3"],
+    "Special Pack 4": ["specialpack4"],
+    "Special Pack 5": ["specialpack5"],
+    "Special Pack 6": ["specialpack6"],
+    "Special Pack 7": ["specialpack7"],
+}
+
+# Whole codes that were typed wrong, read as what they meant.
+TYPOS = {
+    "fgtmk11": "GTA V; Mortal Kombat 11",
+    "fc2411": "EA Sports FC 24; Mortal Kombat 11",
+    "fccfc26": "EA Sports FC 26",
 }
 
 KNOWN = {norm(k): name for name, keys in _NAMES.items() for k in keys}
+KNOWN.update(TYPOS)
 # Joining words people put between games: "god of war ragnarok and mortal kombat 1"
 JOINERS = {"and": "", "plus": ""}
