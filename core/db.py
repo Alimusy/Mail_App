@@ -58,6 +58,17 @@ class Sale(Base):
     sold_at = Column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class BackupCode(Base):
+    """One of an account's one-time backup codes (stored encrypted)."""
+    __tablename__ = "backup_codes"
+    id = Column(Integer, primary_key=True)
+    address_id = Column(Integer, ForeignKey("addresses.id", ondelete="CASCADE"), index=True)
+    position = Column(Integer, default=0)
+    code_enc = Column(Text, nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    note = Column(String(200), default="")
+
+
 class Message(Base):
     __tablename__ = "messages"
     __table_args__ = (UniqueConstraint("msgkey", name="uq_msgkey"),)
@@ -132,7 +143,7 @@ def storage_info(session):
     return session.execute(text("SELECT pg_database_size(current_database())")).scalar()
 
 
-OUR_TABLES = {"addresses", "messages", "meta", "games", "account_games", "sales"}
+OUR_TABLES = {"addresses", "messages", "meta", "games", "account_games", "sales", "backup_codes"}
 
 
 def other_tables(session):

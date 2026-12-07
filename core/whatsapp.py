@@ -1,0 +1,94 @@
+"""Read a WhatsApp chat export: account messages (email, games, password) and the screenshot after each."""
+import io
+import re
+import zipfile
+
+EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp", ".heic")
+# iPhone:  [07/12/2026, 16:47:12] Name: text
+# Android: 07/12/2026, 16:47 - Name: text
+HEADER = re.compile(r"^‎?\[?(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}),? (\d{1,2}:\d{2}(?::\d{2})?(?:\s?[APap][Mm])?)\]?(?: -)? ([^:]{1,60}): (.*)$")
+ATTACH_IOS = re.compile(r"<attached: ([^>]+)>")
+ATTACH_ANDROID = re.compile(r"([\w\-. ]+\.(?:jpe?g|png|webp|heic)) \((?:file attached|fichier joint|archivo adjunto)\)", re.I)
+INVISIBLE = "‎‏‪‬﻿"
+
+
+def _clean(t: str) -> str:
+    return t.translate({ord(c): None for c in INVISIBLE}).strip()
+
+
+def messages(chat_text: str) -> list[dict]:
+    """[{sender, text, attachment}] in order. Lines without a header belong to the message above."""
+    out = []
+    for raw in chat_text.splitlines():
+        line = _clean(raw)
+        m = HEADER.match(line)
+        if m:
+            text = m.group(4)
+            att = ATTACH_IOS.search(text) or ATTACH_ANDROID.search(text)
+            out.append({"sender": m.group(3).strip(), "text": "" if att else text,
+                        "attachment": att.group(1).strip() if att else None})
+        elif out and line:
+            out[-1]["text"] = (out[-1]["text"] + "\n" + line).strip()
+    return out
+
+
+def accounts_in(text: str) -> list[dict]:
+    """Split one message into accounts: email, then games, then the password as the last word."""
+    found = []
+    spans = [m for m in EMAIL.finditer(text)]
+    for i, m in enumerate(spans):
+        end = spans[i + 1].start() if i + 1 < len(spans) else len(text)
+        rest = text[m.end():end].split()
+        password = rest[-1] if rest else ""
+        games = " ".join(rest[:-1]) if len(rest) > 1 else ""
+        found.append({"email": m.group(0).lower(), "games_raw": games, "password": password})
+    return found
+
+
+def pair(msgs: list[dict]) -> list[dict]:
+    """Give each account the first screenshot sent after it (and before the next account)."""
+    rows, waiting = [], []
+    for msg in msgs:
+        if msg["attachment"] and msg["attachment"].lower().endswith(IMAGE_EXT):
+            if waiting:
+                waiting.pop(0)["image"] = msg["attachment"]
+            continue
+        accs = accounts_in(msg["text"])
+        if accs:
+            waiting = []  # a new account message closes any account still waiting for a screenshot
+            for a in accs:
+                a["image"] = None
+                rows.append(a)
+                waiting.append(a)
+    return rows
+
+
+def read_export(data: bytes) -> tuple[list[dict], dict]:
+    """From an exported chat zip (or a plain .txt): (accounts, {image name: bytes})."""
+    images, chat = {}, ""
+    if data[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            for name in z.namelist():
+                base = name.rsplit("/", 1)[-1]
+                if base.lower().endswith(".txt") and not chat:
+                    chat = z.read(name).decode("utf-8", "replace")
+                elif base.lower().endswith(IMAGE_EXT):
+                    if z.getinfo(name).file_size < 15 * 1024 * 1024:
+                        images[base] = z.read(name)
+    else:
+        chat = data.decode("utf-8", "replace")
+    return pair(messages(chat)), images
+
+
+def read_pasted(text: str, screenshots: list[bytes]) -> tuple[list[dict], dict]:
+    """Fallback without an export: pasted messages plus screenshots in the same order."""
+    rows = accounts_in(text or "")
+    images = {}
+    for i, (row, img) in enumerate(zip(rows, screenshots)):
+        name = f"screenshot {i + 1}"
+        row["image"] = name
+        images[name] = img
+    for row in rows[len(screenshots):]:
+        row["image"] = None
+    return rows, images

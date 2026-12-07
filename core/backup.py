@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from .accounts import Vault
-from .db import Address, Sale
+from .db import Address, BackupCode, Sale, get_meta, set_meta
 from . import games as G
 
 ITERATIONS = 390_000
@@ -39,12 +39,15 @@ def make_backup(session, vault: Vault, password: str) -> bytes:
         r["password"] = vault.unlock(a.password_enc)
         r["totp"] = vault.unlock(a.totp_enc)
         r["games"] = gba.get(a.id, [])
+        r["backup_codes"] = [{"code": vault.unlock(c.code_enc), "used_at": c.used_at.isoformat() if c.used_at else None}
+                             for c in session.query(BackupCode).filter(BackupCode.address_id == a.id)
+                             .order_by(BackupCode.position, BackupCode.id)]
         rows.append(r)
     sales = [{"email": x.email, "games": x.games, "customer": x.customer, "phone": x.phone, "price": x.price,
               "note": x.note, "sold_at": x.sold_at.isoformat() if x.sold_at else None}
              for x in session.query(Sale).order_by(Sale.id).all()]
     payload = json.dumps({"made": datetime.now(timezone.utc).isoformat(), "accounts": rows,
-                          "sales": sales}).encode()
+                          "sales": sales, "game_shorthand": get_meta(session, "game_shorthand", "{}")}).encode()
     salt = os.urandom(16)
     token = Fernet(_key(password, salt, ITERATIONS)).encrypt(payload)
     return json.dumps({"app": "moski-mail", "v": 1, "iter": ITERATIONS,
@@ -94,6 +97,15 @@ def restore(session, vault: Vault, data: dict, overwrite: bool = False) -> tuple
         session.flush()
         if r.get("games") is not None:
             G.set_games(session, a, r["games"])
+        if r.get("backup_codes"):
+            if not vault.ready:
+                raise BackupError("Add a SECRET_KEY before restoring backup codes.")
+            session.query(BackupCode).filter(BackupCode.address_id == a.id).delete()
+            for i, c in enumerate(r["backup_codes"]):
+                session.add(BackupCode(address_id=a.id, position=i, code_enc=vault.lock(c["code"]),
+                                       used_at=datetime.fromisoformat(c["used_at"]) if c.get("used_at") else None))
+    if data.get("game_shorthand") and get_meta(session, "game_shorthand", "{}") in ("", "{}"):
+        set_meta(session, "game_shorthand", data["game_shorthand"])
     session.commit()
     _restore_sales(session, data.get("sales", []))
     return added, updated, skipped

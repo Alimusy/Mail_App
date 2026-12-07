@@ -65,3 +65,9 @@ Adding accounts you already have
 Add tab, "Add one existing account": email (any provider), password, 2 step key, Online ID, games, and whether it is ready, sold (with the date) or due for deactivation.
 Add tab, "Import many": download the template, fill it in Google Sheets or Excel, download as CSV and upload. Every row is checked before anything is saved; rows with problems are skipped and listed. Delete the CSV afterwards, since it holds passwords.
 Accounts on Gmail, Yahoo or other providers can be tracked, but the app cannot read their emails; only moskiventures.org mail reaches the inbox.
+
+Backup codes and the WhatsApp import
+Accounts can hold PSN backup codes. Each works once: quick find and the account details show the next unused code with a "Mark this code as given" button, and how many are left.
+Add tab, "From WhatsApp": export the chat with media from WhatsApp and upload the zip. Every message with an email, games and password is paired with the screenshot sent after it, and the backup codes are read from it. Codes the app is unsure of are listed under Check. Fix anything in the table, then Import.
+Game codes: short codes like gwmk11 are split into pieces (gw + mk11). Say what each piece means once in the "Game codes" list.
+packages.txt installs the text readers on Streamlit Cloud; the first screenshot read after a reboot takes a little longer.

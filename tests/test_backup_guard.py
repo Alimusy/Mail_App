@@ -92,3 +92,20 @@ def test_backup_keeps_sales_without_duplicates():
     restore(s2, v2, data); restore(s2, v2, data)  # twice: no duplicate sales
     x = s2.query(Sale).one()
     assert (x.customer, x.price, x.address_id) == ("Tobi", 15000, s2.query(Address).filter_by(email="a@x.org").one().id)
+
+
+def test_backup_keeps_backup_codes_and_game_shorthand():
+    from core.codes import all_codes, mark_used, next_code, set_codes
+    from core.shorthand import load, save
+    v1, s1 = Vault(new_key()), session(); seed(s1, v1)
+    a = s1.query(Address).filter_by(email="a@x.org").one()
+    set_codes(s1, v1, a, ["AAA111", "BBB222"]); s1.commit()
+    bc, _ = next_code(s1, v1, a.id); mark_used(s1, bc); s1.commit()
+    save(s1, {"gw": "God of War"})
+    blob = make_backup(s1, v1, "long backup pw")
+    v2, s2 = Vault(new_key()), session()
+    restore(s2, v2, read_backup(blob, "long backup pw"))
+    a2 = s2.query(Address).filter_by(email="a@x.org").one()
+    codes = all_codes(s2, v2, a2.id)
+    assert [c["code"] for c in codes] == ["AAA111", "BBB222"] and codes[0]["used_at"] and not codes[1]["used_at"]
+    assert load(s2) == {"gw": "God of War"}

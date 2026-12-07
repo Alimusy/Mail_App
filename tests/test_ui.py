@@ -227,3 +227,41 @@ def test_add_one_existing_sold_account():
     assert a.status == "pending_deactivation"   # sold in March, so 6 months are already up
     assert s.query(Sale).one().customer == "Musa"
     s.close()
+
+
+def test_whatsapp_paste_import_with_screenshot():
+    import pytest
+    from core.ocr import available
+    if not available():
+        pytest.skip("text reader not installed")
+    at = make().run()
+    at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
+    at.segmented_control(key="add_mode").set_value("From WhatsApp"); at.run()
+    at.radio(key="wa_src").set_value("Paste messages and add screenshots"); at.run()
+    at.text_area(key="wa_txt_0").set_value("wa1@imalias.com gwmk11 Secret123\nwa2@imalias.com FC 26 Other456"); at.run()
+    # the uploader cannot be driven here, so load the screenshot the same way the button does
+    from core.whatsapp import read_pasted
+    img = open(os.path.join(os.path.dirname(__file__), "fixtures", "fake_backup_codes.png"), "rb").read()
+    rows, images = read_pasted("wa1@imalias.com gwmk11 Secret123\nwa2@imalias.com FC 26 Other456", [img])
+    at.session_state["wa"] = {"rows": rows, "images": images, "ocr": {}}
+    at.run()
+    assert not at.exception, at.exception
+    from core.shorthand import save
+    s = db(); save(s, {"gw": "God of War", "mk11": "Mortal Kombat 11", "fc26": "FC 26"}); s.close()
+    at.run()
+    btn(at, "Read 1 screenshot").click(); at.run()
+    assert not at.exception, at.exception
+    btn(at, "Import 2 account").click(); at.run()
+    assert not at.exception, at.exception
+    from core.accounts import Vault
+    from core.codes import counts, next_code
+    from core.db import Address
+    from core.games import games_by_account
+    s = db(); v = Vault(os.environ["SECRET_KEY"])
+    a1 = s.query(Address).filter_by(email="wa1@imalias.com").one()
+    a2 = s.query(Address).filter_by(email="wa2@imalias.com").one()
+    assert games_by_account(s)[a1.id] == ["God of War", "Mortal Kombat 11"]
+    assert v.unlock(a1.password_enc) == "Secret123" and counts(s, [a1.id])[a1.id] == (10, 10)
+    assert next_code(s, v, a1.id)[1] == "Tq7mRb"
+    assert counts(s, [a2.id]) == {} and a2.status == "available"
+    s.close()

@@ -22,6 +22,10 @@ from core.db import (STATUSES, Address, Message, Sale, encrypt_old_messages, get
                      migrate, set_meta, storage_info, utcnow)
 from core.gen import generate
 from core import importer as IM
+from core import codes as BC
+from core import ocr as OCR
+from core import shorthand as SH
+from core import whatsapp as WA
 from core.imap_sync import sync
 from core.lifecycle import COOLING, advance, aware, backfill, days_left, progress, set_status
 from core.ui import e, html, pill
@@ -53,7 +57,7 @@ DATABASE_URL = cfg("DATABASE_URL") or ("sqlite:///mails.db" if cfg("ALLOW_LOCAL_
 RETENTION_DAYS = int(cfg("EMAIL_RETENTION_DAYS", "30") or 0)
 IDLE_MINUTES = int(cfg("IDLE_MINUTES", "30") or 30)
 MONTHS = int(cfg("COOLDOWN_MONTHS", "6") or 6)
-SCHEMA_VERSION = 5  # bump whenever columns are added, so a cached connection is rebuilt
+SCHEMA_VERSION = 6  # bump whenever columns are added, so a cached connection is rebuilt
 
 try:
     VAULT = Vault(cfg("SECRET_KEY"))
@@ -407,6 +411,27 @@ def pick_ready(query, wanted, exact):
     return (rows[0] if rows else None), len(rows)
 
 
+def backup_code_box(acc, key):
+    """Next unused backup code for an account, with a button to mark it given."""
+    left, total = BC.counts(S, [acc.id]).get(acc.id, (0, 0))
+    if not total:
+        return False
+    bc, code = BC.next_code(S, VAULT, acc.id)
+    html(f'<div class="eyebrow" style="margin-top:10px">Next backup code · {left} of {total} left</div>')
+    if not bc:
+        st.warning("All backup codes are used. Get new ones from PlayStation and add them under Edit.")
+        return True
+    st.code(code, language=None)
+    if left <= BC.LOW:
+        html(f'<div class="meta" style="color:#b45309">Only {left} left. Get new codes from PlayStation soon.</div>')
+    if st.button("Mark this code as given", key=f"bc_used_{key}_{acc.id}"):
+        BC.mark_used(S, bc)
+        S.commit()
+        st.toast(f"Marked {code} as used. {left - 1} left.")
+        st.rerun()
+    return True
+
+
 def deliver_form(acc, key, gnames):
     """Customer details (all optional) and the Mark delivered button."""
     with st.expander("Customer details (optional)", expanded=False):
@@ -437,7 +462,9 @@ def sell_card(base_query, key, wanted=(), exact=False, empty_text="No accounts r
         if st.toggle("Show password", key=f"show_{key}_{nxt.id}"):
             st.code(pw, language=None)
     gnames = G.games_by_account(S, [nxt.id]).get(nxt.id, [])
+    left, total = BC.counts(S, [nxt.id]).get(nxt.id, (0, 0))
     html(f'<div class="meta"><b>Games</b> {e(games_text(gnames))}'
+         f'{"<br><b>Backup codes</b> " + str(left) + " of " + str(total) + " left" if total else ""}'
          f'{"<br><b>Online ID</b> " + e(nxt.psn_id) if nxt.psn_id else ""}'
          f'<br>{n:,} matching account{"" if n == 1 else "s"} ready. Send the details, then mark it.</div>')
     st.write("")
@@ -473,6 +500,7 @@ if qf.strip():
                     k = VAULT.unlock(a.totp_enc)
                     if k and (i == 0 or st.toggle("Show 2 step code", key=f"qf_2fa_{a.id}")):
                         live_totp(k, "2 step code")
+                    backup_code_box(a, "qf")
                     latest = (S.query(Message).filter(Message.to_addr == a.email, Message.code != "")
                               .order_by(Message.received_at.desc()).first())
                     if latest:
@@ -794,6 +822,31 @@ with tab_setup:
                         if key:
                             live_totp(key, "Type this code on PlayStation to finish 2 step setup")
 
+                        html('<div class="eyebrow" style="margin-top:12px">6 &nbsp; Backup codes (optional)</div>')
+                        su_shot = st.file_uploader("Backup codes screenshot", type=["png", "jpg", "jpeg", "webp"],
+                                                   key=f"su_shot_{cur.id}", label_visibility="collapsed")
+                        su_typed = st.text_input("Backup codes", key=f"su_codes_{cur.id}", label_visibility="collapsed",
+                                                 placeholder="Or type the codes, separated by spaces")
+                        su_codes = OCR.parse_typed_codes(su_typed)
+                        if su_shot and not su_codes:
+                            cache = st.session_state.setdefault("su_ocr", {})
+                            if su_shot.file_id not in cache:
+                                with st.spinner("Reading the codes"):
+                                    try:
+                                        cache[su_shot.file_id] = OCR.read_backup_codes(su_shot.getvalue())
+                                    except Exception:
+                                        cache[su_shot.file_id] = []
+                            read = cache[su_shot.file_id]
+                            su_codes = [c["code"] for c in read]
+                            unsure = [c["code"] for c in read if not c["sure"]]
+                            if su_codes:
+                                html(f'<div class="meta">Read {len(su_codes)} codes: <code>{e(" ".join(su_codes))}</code>'
+                                     + (f'<br><span style="color:#b45309">Check these against the screenshot: '
+                                        f'{e(", ".join(unsure))}. If one is wrong, type all the codes above instead.</span>'
+                                        if unsure else "") + '</div>')
+                            else:
+                                st.warning("No codes found in that screenshot. Type them above.")
+
                         st.write("")
                         b1, b2 = st.columns([1.3, 1])
                         if b1.button("Save account", type="primary", width="stretch", key=f"save_{cur.id}"):
@@ -802,6 +855,8 @@ with tab_setup:
                             cur.psn_id = (psn_id or "").strip()[:40]
                             cur.account_created_at = utcnow()
                             G.set_games(S, cur, su_games)
+                            if su_codes:
+                                BC.set_codes(S, VAULT, cur, su_codes)
                             st.session_state.pop("key_check", None)
                             S.commit()
                             for k in (pw_key, f"psn_{cur.id}", f"totp_{cur.id}", f"games_{cur.id}", "setup_id"):
@@ -987,8 +1042,37 @@ with tab_acc:
                             k = VAULT.unlock(a.totp_enc)
                             if k:
                                 live_totp(k, "2 step code")
-                            elif a.password_enc:
-                                html('<div class="meta" style="margin-top:6px">No 2 step key saved.</div>')
+                            has_codes = backup_code_box(a, "acc")
+                            if not k and not has_codes and a.password_enc:
+                                html('<div class="meta" style="margin-top:6px">No 2 step key or backup codes saved.</div>')
+                            if has_codes and st.toggle("Show all backup codes", key=f"all_bc_{a.id}"):
+                                html("".join(
+                                    f'<div class="row"><code>{e(c["code"])}</code><span class="r">'
+                                    f'{"used " + e(day(c["used_at"])) if c["used_at"] else "unused"}</span></div>'
+                                    for c in BC.all_codes(S, VAULT, a.id)))
+
+                        with st.expander("New backup codes"):
+                            html('<div class="meta">Upload the screenshot of the new codes, or type them. '
+                                 'This replaces the unused codes; used ones stay in the history.</div>')
+                            shot = st.file_uploader("Screenshot", type=["png", "jpg", "jpeg", "webp"],
+                                                    key=f"bc_shot_{a.id}", label_visibility="collapsed")
+                            typed = st.text_area("Or type the codes", key=f"bc_typed_{a.id}", height=80)
+                            if st.button("Save codes", key=f"bc_save_{a.id}", disabled=not (shot or typed.strip())):
+                                if not VAULT.ready:
+                                    st.error("Add the SECRET_KEY first.")
+                                else:
+                                    new = OCR.parse_typed_codes(typed)
+                                    if shot and not new:
+                                        try:
+                                            new = [x["code"] for x in OCR.read_backup_codes(shot.getvalue())]
+                                        except Exception as ex:
+                                            st.error(f"Could not read the screenshot: {ex}")
+                                    if new:
+                                        BC.set_codes(S, VAULT, a, new)
+                                        S.commit()
+                                        st.success(f"Saved {len(new)} codes: {', '.join(new)}. Check them against the screenshot.")
+                                    else:
+                                        st.error("No codes found. Type them in instead.")
 
                         with st.expander("Edit"):
                             new_status = st.selectbox("Status", STATUSES, index=STATUSES.index(a.status),
@@ -1032,6 +1116,7 @@ with tab_acc:
                             if st.button("Delete", disabled=not sure, key=f"del_{a.id}"):
                                 S.query(Message).filter(Message.to_addr == a.email).delete(synchronize_session=False)
                                 G.forget_account(S, a.id)
+                                BC.forget_account(S, a.id)
                                 S.query(Sale).filter(Sale.address_id == a.id).update({Sale.address_id: None})
                                 S.delete(a)
                                 S.commit()
@@ -1228,13 +1313,161 @@ def import_many():
         st.rerun()
 
 
+def _wa_store(rows, images):
+    st.session_state.wa = {"rows": rows, "images": images, "ocr": {}}
+
+
+def whatsapp_import():
+    if st.session_state.get("wa_msg"):
+        st.success(st.session_state.pop("wa_msg"))
+    if not VAULT.ready:
+        vault_setup_notice()
+        return
+    html('<div class="meta" style="margin-bottom:8px">In WhatsApp, open the chat with the accounts, tap the name at the '
+         'top, then <b>Export chat</b> and choose <b>Include media</b>. Upload the zip here. Each message with an '
+         'email, games and password is paired with the screenshot sent right after it, and the backup codes are '
+         'read from that screenshot. Nothing is saved until you press Import.</div>')
+    src = st.radio("Source", ["Exported chat", "Paste messages and add screenshots"], horizontal=True,
+                   label_visibility="collapsed", key="wa_src")
+    n = st.session_state.get("wa_n", 0)
+    if src == "Exported chat":
+        up = st.file_uploader("Exported chat (.zip)", type=["zip", "txt"], key=f"wa_zip_{n}",
+                              label_visibility="collapsed")
+        if up and st.session_state.get("wa_file") != up.file_id:
+            rows, images = WA.read_export(up.getvalue())
+            _wa_store(rows, images)
+            st.session_state.wa_file = up.file_id
+    else:
+        txt = st.text_area("Messages", key=f"wa_txt_{n}", height=120,
+                           placeholder="Paste the account messages, one account per line")
+        shots = st.file_uploader("Screenshots, in the same order", type=["png", "jpg", "jpeg", "webp"],
+                                 accept_multiple_files=True, key=f"wa_shots_{n}")
+        if st.button("Read these", disabled=not txt.strip()):
+            rows, images = WA.read_pasted(txt, [f.getvalue() for f in (shots or [])])
+            _wa_store(rows, images)
+
+    state = st.session_state.get("wa")
+    if not state:
+        return
+    rows, images = state["rows"], state["images"]
+    if not rows:
+        st.warning("No account messages found. Each account message needs an email address in it.")
+        return
+
+    mapping = SH.load(S)
+    unknown = []
+    for r in rows:
+        r["games"], r["unknown"] = SH.split(r["games_raw"], mapping, GAME_NAMES)
+        if r["unknown"] and r["unknown"] not in unknown:
+            unknown.append(r["unknown"])
+
+    with st.expander(f"Game codes{f' · {len(unknown)} not known yet' if unknown else ''}", expanded=bool(unknown)):
+        html('<div class="meta">Say what each short code means, once. Combined codes like gwmk11 are split into '
+             'known pieces (gw + mk11) automatically. For a code that means several games, separate them with ;</div>')
+        code_df = pd.DataFrame([{"Code": k, "Games": v} for k, v in sorted(mapping.items())]
+                               + [{"Code": u, "Games": ""} for u in unknown])
+        if code_df.empty:
+            code_df = pd.DataFrame([{"Code": "", "Games": ""}])
+        edited_codes = st.data_editor(code_df, num_rows="dynamic", hide_index=True, width="stretch",
+                                      key=f"wa_codes_{len(mapping)}_{len(unknown)}",
+                                      column_config={"Code": st.column_config.TextColumn(width="small"),
+                                                     "Games": st.column_config.TextColumn(width="large")})
+        if st.button("Save game codes"):
+            SH.save(S, {r["Code"]: r["Games"] for _, r in edited_codes.iterrows() if r["Code"]})
+            st.rerun()
+        if unknown:
+            html('<div class="meta" style="color:#b45309">Not known yet: ' + ", ".join(e(u) for u in unknown)
+                 + '. Either fill in the whole code (gwmk11 = God of War; Mortal Kombat 11), or better, add its '
+                 'pieces as separate rows (gw = God of War, mk11 = Mortal Kombat 11). Pieces then work in every '
+                 'combination, so gwmkxl or allmk11 are understood too.</div>')
+
+    pending = [r["image"] for r in rows if r["image"] in images and r["image"] not in state["ocr"]]
+    if pending:
+        if not OCR.available():
+            st.warning("Reading screenshots is not available on this server yet. Type the codes in the table instead.")
+        elif st.button(f"Read {len(pending)} screenshot(s)", type="primary"):
+            bar = st.progress(0.0, text="Reading backup codes")
+            for i, name in enumerate(pending):
+                try:
+                    state["ocr"][name] = OCR.read_backup_codes(images[name])
+                except Exception:
+                    state["ocr"][name] = []
+                bar.progress((i + 1) / len(pending), text=f"Read {i + 1} of {len(pending)}")
+            st.rerun()
+
+    existing = {x for (x,) in S.query(Address.email)}
+    table = []
+    for r in rows:
+        read = state["ocr"].get(r["image"]) if r["image"] else None
+        codes = [c["code"] for c in read] if read else []
+        check = []
+        if r["email"] in existing:
+            check.append("already in the app")
+        if r["unknown"]:
+            check.append(f'unknown game code "{r["unknown"]}"')
+        if not r["image"]:
+            check.append("no screenshot after this message")
+        elif r["image"] not in images:
+            check.append("screenshot missing from the export")
+        elif read is None:
+            check.append("screenshot not read yet")
+        else:
+            unsure = [c["code"] for c in read if not c["sure"]]
+            if len(codes) != 10:
+                check.append(f"found {len(codes)} codes, expected 10")
+            if unsure:
+                check.append("check " + ", ".join(unsure))
+        table.append({"Import": r["email"] not in existing, "Email": r["email"],
+                      "Games": ", ".join(r["games"]) if r["games"] else "", "Password": r["password"],
+                      "Backup codes": " ".join(codes), "Check": "; ".join(check) or "looks good",
+                      "State": "Ready", "Sold on": ""})
+    html(f'<div class="eyebrow" style="margin-top:14px">{len(rows)} accounts found</div>')
+    edited = st.data_editor(
+        pd.DataFrame(table), hide_index=True, width="stretch", key=f"wa_table_{n}",
+        disabled=["Email", "Check"],
+        column_config={"Import": st.column_config.CheckboxColumn(width=60),
+                       "State": st.column_config.SelectboxColumn(options=["Ready", "Sold", "Deactivate"], width="small"),
+                       "Sold on": st.column_config.TextColumn(help="For sold accounts, e.g. 15/09/2026"),
+                       "Check": st.column_config.TextColumn(width="large")})
+    html('<div class="meta">Fix anything flagged in Check right in the table: codes, games (separate with commas), '
+         'password or state. Untick a row to skip it.</div>')
+    chosen = edited[edited["Import"]]
+    if st.button(f"Import {len(chosen)} account(s)", type="primary", disabled=chosen.empty):
+        done, problems = 0, []
+        taken = {x for (x,) in S.query(Address.email)}
+        for _, r in chosen.iterrows():
+            row = IM.check_row({"email": r["Email"], "password": r["Password"], "games": r["Games"].replace(",", ";"),
+                                "status": {"Ready": "ready", "Sold": "sold"}.get(r["State"], "deactivate"),
+                                "sold_on": r["Sold on"]}, taken)
+            if row["errors"]:
+                problems.append(f'{r["Email"]}: {"; ".join(row["errors"])}')
+                continue
+            acc = IM.add_account(S, VAULT, row, MONTHS)
+            codes = OCR.parse_typed_codes(r["Backup codes"])
+            if codes:
+                BC.set_codes(S, VAULT, acc, codes)
+            taken.add(row["email"])
+            done += 1
+        S.commit()
+        advance(S)
+        st.session_state.pop("key_check", None)
+        st.session_state.pop("wa", None)
+        st.session_state.wa_n = n + 1
+        st.session_state.wa_msg = (f"Imported {done} account(s)." + (" Skipped: " + " | ".join(problems) if problems else "")
+                                   + " Download a backup now.")
+        st.rerun()
+
+
 with tab_gen:
     if showing(tab_gen):
-        add_mode = st.segmented_control("Add", ["Make new emails", "Add one existing account", "Import many"],
+        add_mode = st.segmented_control("Add", ["Make new emails", "From WhatsApp", "Add one existing account",
+                                                "Import many"],
                                         default="Make new emails", key="add_mode",
                                         label_visibility="collapsed") or "Make new emails"
     if showing(tab_gen) and add_mode == "Add one existing account":
         add_existing_form()
+    elif showing(tab_gen) and add_mode == "From WhatsApp":
+        whatsapp_import()
     elif showing(tab_gen) and add_mode == "Import many":
         import_many()
     elif showing(tab_gen):
