@@ -45,7 +45,7 @@ def test_parse_export_payload():
     assert m["batch_index"] == 1 and m["batch_size"] == 3
     a, b = m["entries"]
     assert (a["email"], a["secret"], a["usable"]) == ("demo1@imalias.com", S1, True)
-    assert b["email"] == "demo2@imalias.com" and live_code(b["secret"])[0] == pyotp.TOTP(S2).now()
+    assert b["email"] == "demo2@imalias.com" and live_code(b["secret"], now=1700000000)[0] == pyotp.TOTP(S2).at(1700000000)
 
 
 def test_parse_plain_otpauth():
