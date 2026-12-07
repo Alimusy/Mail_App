@@ -174,3 +174,20 @@ def test_deliver_with_customer_then_find_and_sales_tab():
     at.text_input(key="quick_find").set_value("555 12"); at.run()
     assert not at.exception, at.exception
     assert any("sellme@moskiventures.org" in ex.label for ex in at.expander)
+
+
+def test_phone_layout_runs_everywhere():
+    at = make().run()
+    at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
+    _seed_ready([("p1@moskiventures.org", ["FC 26"]), ("p2@moskiventures.org", ["FC 26", "GTA V"])])
+    at.session_state["layout_pref"] = "Phone"
+    at.run()
+    assert not at.exception, at.exception
+    assert any(b.label == "Check mail" for b in at.button)          # phone top bar
+    assert not any(b.label == "Save changes" and b.key is None for b in at.button)  # no wide accounts table
+    [b for b in at.button if b.key and b.key.startswith("deliver_today_")][0].click(); at.run()
+    assert not at.exception, at.exception
+    [sb for sb in at.selectbox if sb.label == "Open an account"][0].set_value("p1@moskiventures.org"); at.run()
+    assert not at.exception, at.exception
+    [b for b in at.button if b.label == "Open"][0].click(); at.run()
+    assert not at.exception, at.exception

@@ -63,6 +63,20 @@ h3 { font-size: 1.05rem !important; }
 .pill.folder { color: #9a3412; background: #fff7ed; border-color: #fed7aa; }
 .bar { height: 4px; background: #f0efed; border-radius: 4px; overflow: hidden; margin-top: 6px; }
 .bar div { height: 100%; background: #18181b; }
+
+/* phones */
+@media (max-width: 640px) {
+  .block-container { padding: 0.9rem 0.85rem 3rem; }
+  .stTabs [data-baseweb="tab-list"] { gap: 18px; overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
+  .stTabs [data-baseweb="tab-list"]::-webkit-scrollbar { display: none; }
+  .stTabs [data-baseweb="tab"] p { font-size: 13.5px; white-space: nowrap; }
+  .stats { gap: 2px 14px; font-size: 12.5px; padding-bottom: 10px; }
+  .addr { font-size: 13.5px; }
+  .row { font-size: 13.5px; }
+  [data-testid="stImage"] img { max-height: 210px; object-fit: cover; }
+  [data-testid="stSidebarCollapsedControl"] { top: 0.6rem; }
+  [data-testid="stExpander"] summary p { font-size: 13.5px; }
+}
 </style>
 """
 

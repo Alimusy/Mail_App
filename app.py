@@ -27,7 +27,7 @@ from core.ui import e, html, pill
 
 ASSETS = Path(__file__).parent / "assets"
 st.set_page_config(page_title="Moski Mail", page_icon=str(ASSETS / "icon.png"),
-                   layout="wide", initial_sidebar_state="expanded")
+                   layout="wide", initial_sidebar_state="auto")
 ui.apply()
 LAGOS = ZoneInfo("Africa/Lagos")
 FREE_DB_BYTES = 1024 ** 3  # Neon free plan: 1 GB per project
@@ -233,6 +233,19 @@ def sync_and_report(session):
 
 st.logo(str(ASSETS / "logo.png"), size="large")
 
+def detect_phone():
+    pref = st.session_state.get("layout_pref") or "Auto"
+    if pref != "Auto":
+        return pref == "Phone"
+    try:
+        ua = (st.context.headers or {}).get("User-Agent", "")
+    except Exception:
+        ua = ""
+    return isinstance(ua, str) and any(k in ua for k in ("iPhone", "Android", "Mobile", "iPad"))
+
+
+PHONE = detect_phone()
+
 with st.sidebar:
     html(f'<div class="brand">Moski Mail <span>/ {e(DOMAIN)}</span></div>')
     st.write("")
@@ -263,6 +276,8 @@ with st.sidebar:
     if st.session_state.get("sync_err"):
         st.error(st.session_state.sync_err)
     st.write("")
+    st.segmented_control("Layout", ["Auto", "Phone", "Desktop"], default="Auto", key="layout_pref",
+                         help="Auto picks the phone layout on phones.")
     if st.button("Sign out", width="stretch"):
         st.session_state.ok = False
         st.rerun()
@@ -301,6 +316,20 @@ def message_view(msg):
         st.text(VAULT.unlock_text(msg.text)[:8000] or "(empty message)")
 
 
+def message_list(rows, key):
+    """Phone version of the mail list: tap a message to open it in place."""
+    for m in rows:
+        label = (f"{m.code} · " if m.code else "") + f"{m.to_addr.removesuffix('@' + DOMAIN)} · " \
+                f"{m.subject or '(no subject)'} · {short(m.received_at)}"
+        if m.folder.lower() != "inbox":
+            label += f" [{m.folder}]"
+        with st.expander(label):
+            html(f'<div class="meta"><b>From</b> {e(m.from_addr)}<br>{e(local(m.received_at))}</div>')
+            if m.code:
+                st.code(m.code, language=None)
+            st.text(VAULT.unlock_text(m.text)[:4000] or "(empty message)")
+
+
 def message_table(rows, key):
     """Left hand list. Returns the selected message or None."""
     df = pd.DataFrame([{
@@ -332,6 +361,15 @@ soon_cut = utcnow() + timedelta(days=14)
 n_ready = summary.get("available", 0)
 n_cool = (S.query(func.count(Address.id)).filter(Address.status.in_(COOLING)).scalar())
 n_pend = S.query(func.count(Address.id)).filter(Address.status == "pending_deactivation").scalar()
+
+if PHONE:
+    p1, p2 = st.columns([1, 1], vertical_alignment="center")
+    p1.image(str(ASSETS / "logo.png"), width=44)
+    if p2.button("Check mail", type="primary", width="stretch", key="phone_check"):
+        with st.spinner("Checking"):
+            sync_and_report(S)
+    if st.session_state.get("sync_err"):
+        st.error(st.session_state.sync_err)
 
 html(f'''<div class="stats">
   <span><b>{n_ready:,}</b>ready to sell</span>
@@ -411,7 +449,7 @@ def account_state(a):
 # ---------- quick find ----------
 
 qf = st.text_input("Find", key="quick_find", label_visibility="collapsed",
-                   placeholder="Find an account: email, Online ID, customer name or WhatsApp number")
+                   placeholder="Find: email, Online ID, name or number")
 if qf.strip():
     hits = SL.find_accounts(S, qf)
     if not hits:
@@ -636,9 +674,10 @@ with tab_games:
                     return ui.LABELS.get(a.status, a.status)
 
                 fdf = pd.DataFrame([{
-                    "Pick": False, "id": a.id, "Email": a.email, "State": state(a),
-                    **({"Games": games_text(gba.get(a.id))} if kind == "game" else {}),
-                    "Free after": day(a.cool_until),
+                    "Pick": False, "id": a.id,
+                    "Email": a.email.removesuffix("@" + DOMAIN) if PHONE else a.email, "State": state(a),
+                    **({"Games": games_text(gba.get(a.id))} if kind == "game" and not PHONE else {}),
+                    **({} if PHONE else {"Free after": day(a.cool_until)}),
                 } for a in rows])
                 picked_df = st.data_editor(
                     fdf, hide_index=True, width="stretch", key=f"fold_tbl_{kind}_{ref}",
@@ -811,6 +850,9 @@ with tab_mail:
     if not rows:
         html('<div class="empty">No mail yet. Send a test email to any address on your domain, '
              'then press Check for new mail.</div>')
+    elif PHONE:
+        message_list(rows, "inbox_list")
+        html(f'<div class="meta">{total:,} emails{" · newest 100 shown" if total > 100 else ""}</div>')
     else:
         lcol, rcol = st.columns([1.5, 1], gap="medium")
         with lcol:
@@ -851,7 +893,15 @@ with tab_acc:
 
     if not addrs:
         html('<div class="empty">Nothing matches. Make addresses in Generate.</div>')
-    else:
+    if addrs and PHONE:
+        html("".join(
+            f'<div class="row" style="display:block"><div class="addr" style="font-size:13px">{e(a.email)}</div>'
+            f'<div class="meta">{e(account_state(a))} · {e(games_text(acc_games.get(a.id)))}'
+            f'{" · free after " + e(day(a.cool_until)) if a.cool_until else ""}</div></div>'
+            for a in addrs[:60]))
+        html(f'<div class="meta">{atotal:,} emails{", first 60 shown. Search to narrow it down" if atotal > 60 else ""}. '
+             'Choose one below to see or change it.</div>')
+    if addrs and not PHONE:
         df = pd.DataFrame([{
             "id": a.id, "Email": a.email, "Status": a.status, "Set up": a.account_created_at is not None,
             "Games": games_text(acc_games.get(a.id)), "Online ID": a.psn_id or "", "Emails": counts.get(a.email, 0),
@@ -888,6 +938,7 @@ with tab_acc:
              'Edit Status, Online ID or Note in the table, then save. Change games in the details below, '
              'or for many accounts at once in the Games tab.</div>', b2)
 
+    if addrs:
         st.write("")
         html('<div class="eyebrow">Account details</div>')
         pick = st.selectbox("Open an account", [""] + [a.email for a in addrs], label_visibility="collapsed",
@@ -934,12 +985,15 @@ with tab_acc:
                         new_games = st.multiselect("Games", GAME_NAMES, default=acc_games.get(a.id, []),
                                                    key=f"acc_games_{a.id}", accept_new_options=True,
                                                    placeholder="Pick games, or type a new one")
+                        new_psn = st.text_input("Online ID", value=a.psn_id or "", key=f"acc_psn_{a.id}", max_chars=40)
+                        new_note = st.text_input("Note", value=a.note or "", key=f"acc_note_{a.id}")
                         new_pw = st.text_input("Change password", type="password", placeholder="Leave empty to keep")
                         new_key_raw = st.text_input("Change 2 step key", type="password", placeholder="Leave empty to keep")
                         if st.button("Update", type="primary"):
                             start = datetime.combine(used_on, dtime(12), LAGOS).astimezone(timezone.utc)
                             set_status(a, new_status, MONTHS, delivered_on=start if new_status in COOLING else None)
                             G.set_games(S, a, new_games)
+                            a.psn_id, a.note = (new_psn or "").strip()[:40], new_note or ""
                             if (new_pw or new_key_raw) and not VAULT.ready:
                                 st.error("Add a SECRET_KEY first (see the Set up tab).")
                             else:
@@ -980,6 +1034,8 @@ with tab_acc:
                 msgs = mail_for(pick, 50)
                 if not msgs:
                     html('<div class="empty">No email for this address yet.</div>')
+                elif PHONE:
+                    message_list(msgs, f"addr_msgs_{a.id}")
                 else:
                     sel = message_table(msgs, f"addr_msgs_{a.id}")
                     if sel:
@@ -1015,36 +1071,47 @@ with tab_sales:
     if not sales_rows:
         html('<div class="empty">No sales yet. Add customer details when you press Mark delivered.</div>')
     else:
-        sdf = pd.DataFrame([{
-            "Remove": False, "id": x.id, "Date": local(x.sold_at, "%d %b %Y"), "Customer": x.customer,
-            "WhatsApp": x.phone, "Price (₦)": x.price, "Account": x.email.removesuffix("@" + DOMAIN),
-            "Games": x.games, "Note": x.note,
-        } for x in sales_rows])
-        sedit = st.data_editor(
-            sdf, hide_index=True, width="stretch", key="sales_editor",
-            disabled=["id", "Date", "Account", "Games"],
-            column_config={"id": None, "Remove": st.column_config.CheckboxColumn(" ", width=40),
-                           "Price (₦)": st.column_config.NumberColumn(min_value=0, step=500, format="localized")})
-        b1, b2, b3 = st.columns([1, 1.2, 3], vertical_alignment="center")
-        if b1.button("Save changes", type="primary", key="sales_save"):
-            by_id = {x.id: x for x in sales_rows}
-            for _, r in sedit.iterrows():
-                x = by_id[int(r["id"])]
-                x.customer = (r["Customer"] or "").strip()[:120]
-                x.phone = SL.clean_phone(r["WhatsApp"])
-                x.price = int(r["Price (₦)"] or 0)
-                x.note = r["Note"] or ""
-            S.commit()
-            st.toast("Sales saved.")
-            st.rerun()
-        to_remove = [int(i) for i in sedit.loc[sedit["Remove"], "id"]]
-        if b2.button(f"Remove {len(to_remove)} sale(s)", disabled=not to_remove, key="sales_rm"):
-            S.query(Sale).filter(Sale.id.in_(to_remove)).delete(synchronize_session=False)
-            S.commit()
-            st.toast("Removed. The accounts themselves are unchanged.")
-            st.rerun()
-        csv = sdf.drop(columns=["Remove", "id"]).to_csv(index=False)
-        b3.download_button("Download as CSV", csv, file_name=f"sales-{now_l:%Y-%m-%d}.csv", mime="text/csv")
+        if PHONE:
+            html("".join(
+                f'<div class="row" style="display:block"><div style="display:flex;justify-content:space-between">'
+                f'<b style="font-weight:600">{e(x.customer or "Unnamed")}</b>'
+                f'<span>{"₦" + format(x.price, ",") if x.price else ""}</span></div>'
+                f'<div class="meta">{e(local(x.sold_at, "%d %b"))}{" · " + e(x.phone) if x.phone else ""} · '
+                f'{e(x.games or "No games")}<br>{e(x.email)}</div></div>' for x in sales_rows[:50]))
+            editor_box = st.expander("Edit or remove sales")
+        else:
+            editor_box = st.container()
+        with editor_box:
+            sdf = pd.DataFrame([{
+                "Remove": False, "id": x.id, "Date": local(x.sold_at, "%d %b %Y"), "Customer": x.customer,
+                "WhatsApp": x.phone, "Price (₦)": x.price, "Account": x.email.removesuffix("@" + DOMAIN),
+                "Games": x.games, "Note": x.note,
+            } for x in sales_rows])
+            sedit = st.data_editor(
+                sdf, hide_index=True, width="stretch", key="sales_editor",
+                disabled=["id", "Date", "Account", "Games"],
+                column_config={"id": None, "Remove": st.column_config.CheckboxColumn(" ", width=40),
+                               "Price (₦)": st.column_config.NumberColumn(min_value=0, step=500, format="localized")})
+            b1, b2, b3 = st.columns([1, 1.2, 3], vertical_alignment="center")
+            if b1.button("Save changes", type="primary", key="sales_save"):
+                by_id = {x.id: x for x in sales_rows}
+                for _, r in sedit.iterrows():
+                    x = by_id[int(r["id"])]
+                    x.customer = (r["Customer"] or "").strip()[:120]
+                    x.phone = SL.clean_phone(r["WhatsApp"])
+                    x.price = int(r["Price (₦)"] or 0)
+                    x.note = r["Note"] or ""
+                S.commit()
+                st.toast("Sales saved.")
+                st.rerun()
+            to_remove = [int(i) for i in sedit.loc[sedit["Remove"], "id"]]
+            if b2.button(f"Remove {len(to_remove)} sale(s)", disabled=not to_remove, key="sales_rm"):
+                S.query(Sale).filter(Sale.id.in_(to_remove)).delete(synchronize_session=False)
+                S.commit()
+                st.toast("Removed. The accounts themselves are unchanged.")
+                st.rerun()
+            csv = sdf.drop(columns=["Remove", "id"]).to_csv(index=False)
+            b3.download_button("Download as CSV", csv, file_name=f"sales-{now_l:%Y-%m-%d}.csv", mime="text/csv")
 
         st.write("")
         html('<div class="eyebrow">Customers</div>')
