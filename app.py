@@ -1484,6 +1484,8 @@ def whatsapp_import():
             check.append(f'unknown game code "{r["unknown"]}"')
         if len(r.get("password") or "") < 6:
             check.append("password looks too short")
+        if r.get("pair_unsure"):
+            check.append(r["pair_unsure"] + ", check the codes belong to this account")
         if not r["image"]:
             check.append("no screenshot after this message")
         elif r["image"] not in images:
@@ -1515,6 +1517,16 @@ def whatsapp_import():
          'account went round more than once, only the latest round counts. This works when your reply has the email '
          'in it; if you only replied "done", set the State yourself. Fix anything flagged in Check right in the table: codes, games (separate with commas), password or state. '
          'Untick a row to skip it.</div>')
+    unsure = [r for r in rows if r.get("pair_unsure") and r.get("image") in images]
+    if unsure:
+        with st.expander(f"Check which screenshot went with which account ({len(unsure)})"):
+            html('<div class="meta">These came in a batch where the number of screenshots and accounts did not '
+                 'match, so one may have shifted. If a screenshot belongs to another account, copy its codes into '
+                 'the right row in the table above.</div>')
+            cols = st.columns(3)
+            for i, r in enumerate(unsure):
+                with cols[i % 3]:
+                    st.image(images[r["image"]], caption=r["email"], width="stretch")
     chosen = edited[edited["Import"]]
     if st.button(f"Import {len(chosen)} account(s)", type="primary", disabled=chosen.empty):
         done, problems = 0, []

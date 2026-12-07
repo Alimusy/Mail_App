@@ -96,22 +96,46 @@ def settle_password(row: dict, is_games) -> dict:
 
 
 def pair(msgs: list[dict]) -> list[dict]:
-    """Give each account the first screenshot sent after it (and before the next account)."""
-    rows, waiting = [], []
+    """Give each account its screenshot.
+
+    When many accounts are sent at once, WhatsApp delivers all the text messages first and then all the
+    screenshots, in the same order. So screenshots fill the accounts waiting from that sender, first come first
+    served. A batch closes when that sender starts typing accounts again after screenshots arrived. If a batch
+    has a different number of screenshots and accounts, every row in it is flagged so the order can be checked."""
+    rows = []
+    queue = {}  # sender -> {"waiting": [...], "rows": [...], "images": int}
+
+    def close(sender):
+        b = queue.pop(sender, None)
+        if b and len(b["rows"]) > 1 and b["images"] != len(b["rows"]):
+            for r in b["rows"]:
+                r["pair_unsure"] = f'{len(b["rows"])} accounts but {b["images"]} screenshots sent together'
+
     for msg in msgs:
+        who = msg.get("sender", "")
         if msg["attachment"] and msg["attachment"].lower().endswith(IMAGE_EXT):
-            if waiting:
-                waiting.pop(0)["image"] = msg["attachment"]
+            b = queue.get(who)
+            if b:
+                b["images"] += 1
+                if b["waiting"]:
+                    b["waiting"].pop(0)["image"] = msg["attachment"]
             continue
         accs = accounts_in(msg["text"])
-        if accs:
-            waiting = []  # a new account message closes any account still waiting for a screenshot
-            for a in accs:
-                a["image"] = None
-                a["sent_at"] = msg.get("sent_at")
-                a["sender"] = msg.get("sender", "")
-                rows.append(a)
-                waiting.append(a)
+        if not accs:
+            continue
+        b = queue.get(who)
+        if b and b["images"]:
+            close(who)
+            b = None
+        if not b:
+            b = queue[who] = {"waiting": [], "rows": [], "images": 0}
+        for a in accs:
+            a.update(image=None, sent_at=msg.get("sent_at"), sender=who, pair_unsure="")
+            rows.append(a)
+            b["waiting"].append(a)
+            b["rows"].append(a)
+    for who in list(queue):
+        close(who)
     return rows
 
 

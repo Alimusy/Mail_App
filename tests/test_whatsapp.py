@@ -96,3 +96,31 @@ def test_edited_marker_and_trailing_zero_are_not_the_password():
     b = accounts_in("q@imalias.com abuhameedat12 gtmkxl")[0]
     settle_password(b, lambda t: is_games(t, {"gt": "Ghost of Tsushima"}))
     assert (b["password"], b["games_raw"]) == ("abuhameedat12", "gtmkxl")
+
+
+BULK = "".join(f"[07/12/2026, 18:00:{i:02d}] Bro: acc{i}@imalias.com gtmkxl pass{i}word\n" for i in range(20)) + \
+       "".join(f"[07/12/2026, 18:01:{i:02d}] Bro: ‎<attached: {i:03d}-PHOTO.jpg>\n" for i in range(20)) + \
+       "[07/12/2026, 18:05:00] Me: ok\n"
+
+
+def test_bulk_send_pairs_screenshots_in_order():
+    rows = pair(messages(BULK))
+    assert len(rows) == 20
+    assert all(r["image"] == f"{i:03d}-PHOTO.jpg" for i, r in enumerate(rows))
+    assert not any(r["pair_unsure"] for r in rows)
+
+
+def test_bulk_send_with_a_missing_screenshot_is_flagged():
+    chat = BULK.replace("[07/12/2026, 18:01:19] Bro: ‎<attached: 019-PHOTO.jpg>\n", "")
+    rows = pair(messages(chat))
+    assert rows[18]["image"] == "018-PHOTO.jpg" and rows[19]["image"] is None
+    assert all(r["pair_unsure"] for r in rows)
+
+
+def test_next_batch_does_not_steal_screenshots():
+    chat = ("[01/12/2026, 10:00:00] Bro: a@x.org gw passA1\n[01/12/2026, 10:00:05] Bro: b@x.org gw passB1\n"
+            "[01/12/2026, 10:01:00] Bro: ‎<attached: 1.jpg>\n"
+            "[02/12/2026, 10:00:00] Bro: c@x.org gw passC1\n[02/12/2026, 10:01:00] Bro: ‎<attached: 2.jpg>\n")
+    rows = {r["email"]: r for r in pair(messages(chat))}
+    assert rows["a@x.org"]["image"] == "1.jpg" and rows["b@x.org"]["image"] is None
+    assert rows["c@x.org"]["image"] == "2.jpg" and not rows["c@x.org"]["pair_unsure"]
