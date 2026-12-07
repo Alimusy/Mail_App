@@ -59,17 +59,40 @@ def messages(chat_text: str) -> list[dict]:
     return out
 
 
+# Text WhatsApp adds to a message in the export, which is not part of what was typed.
+WA_NOTES = re.compile(r"<?\s*(?:this message was (?:edited|deleted)|you deleted this message|image omitted|"
+                      r"media omitted|sticker omitted)\s*>?", re.I)
+COUNT_WORD = re.compile(r"^(?:0|zero)$", re.I)
+
+
 def accounts_in(text: str) -> list[dict]:
-    """Split one message into accounts: email, then games, then the password as the last word."""
+    """Split one message into accounts: email, games and password.
+
+    The password is usually the last word. A 0 or zero at the very end is kept as a
+    note, not taken as the password. Words are kept so the password can be moved to the front later, when the
+    last word turns out to be a game."""
     found = []
+    text = WA_NOTES.sub(" ", text or "")
     spans = [m for m in EMAIL.finditer(text)]
     for i, m in enumerate(spans):
         end = spans[i + 1].start() if i + 1 < len(spans) else len(text)
-        rest = text[m.end():end].split()
-        password = rest[-1] if rest else ""
-        games = " ".join(rest[:-1]) if len(rest) > 1 else ""
-        found.append({"email": m.group(0).lower(), "games_raw": games, "password": password})
+        words = text[m.end():end].split()
+        note = ""
+        if len(words) > 1 and COUNT_WORD.match(words[-1]):
+            note = words.pop()
+        password = words[-1] if words else ""
+        games = " ".join(words[:-1]) if len(words) > 1 else ""
+        found.append({"email": m.group(0).lower(), "games_raw": games, "password": password, "note": note,
+                      "words": words})
     return found
+
+
+def settle_password(row: dict, is_games) -> dict:
+    """The password is the last word, unless only taking the first word leaves the rest reading as games."""
+    words = row.get("words") or []
+    if len(words) > 1 and not is_games(" ".join(words[:-1])) and is_games(" ".join(words[1:])):
+        row["password"], row["games_raw"] = words[0], " ".join(words[1:])
+    return row
 
 
 def pair(msgs: list[dict]) -> list[dict]:

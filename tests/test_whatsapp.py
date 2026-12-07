@@ -83,3 +83,16 @@ def test_sent_back_accounts_are_ready_and_latest_round_counts():
     assert got["b2@imalias.com"]["state"] == "Deactivate"
     assert got["c3@imalias.com"]["state"] == "Ready"
     assert got["c3@imalias.com"]["returned_at"].strftime("%Y-%m-%d") == "2026-12-06"
+
+
+def test_edited_marker_and_trailing_zero_are_not_the_password():
+    from core.shorthand import is_games
+    from core.whatsapp import settle_password
+    a = accounts_in("q@imalias.com gtmkxl qwerty10 0 <This message was edited>")[0]
+    assert (a["games_raw"], a["password"], a["note"]) == ("gtmkxl", "qwerty10", "0")
+    a = accounts_in("q@imalias.com abuhameedat12 mortal kombat 11")[0]
+    settle_password(a, lambda t: is_games(t, {}))
+    assert a["password"] == "abuhameedat12"
+    b = accounts_in("q@imalias.com abuhameedat12 gtmkxl")[0]
+    settle_password(b, lambda t: is_games(t, {"gt": "Ghost of Tsushima"}))
+    assert (b["password"], b["games_raw"]) == ("abuhameedat12", "gtmkxl")

@@ -1426,6 +1426,7 @@ def whatsapp_import():
     mapping = SH.load(S)
     unknown = []
     for r in rows:
+        WA.settle_password(r, lambda t: SH.is_games(t, mapping, GAME_NAMES))
         r["games"], r["unknown"] = SH.split(r["games_raw"], mapping, GAME_NAMES)
         if r["unknown"] and r["unknown"] not in unknown:
             unknown.append(r["unknown"])
@@ -1481,6 +1482,8 @@ def whatsapp_import():
             check.append("already in the app")
         if r["unknown"]:
             check.append(f'unknown game code "{r["unknown"]}"')
+        if len(r.get("password") or "") < 6:
+            check.append("password looks too short")
         if not r["image"]:
             check.append("no screenshot after this message")
         elif r["image"] not in images:
@@ -1498,11 +1501,11 @@ def whatsapp_import():
                       "Sent back": local(r["returned_at"], "%d %b %Y") if r.get("returned_at") else "",
                       "Games": ", ".join(r["games"]) if r["games"] else "", "Password": r["password"],
                       "Backup codes": " ".join(codes), "Check": "; ".join(check) or "looks good",
-                      "State": r["state"], "Sold on": ""})
+                      "Note": r.get("note", ""), "State": r["state"], "Sold on": ""})
     html(f'<div class="eyebrow" style="margin-top:14px">{len(rows)} accounts found</div>')
     edited = st.data_editor(
         pd.DataFrame(table), hide_index=True, width="stretch", key=f"wa_table_{n}",
-        disabled=["Email", "Due on", "Sent back", "Check"],
+        disabled=["Email", "Due on", "Sent back", "Note", "Check"],
         column_config={"Import": st.column_config.CheckboxColumn(width=60),
                        "State": st.column_config.SelectboxColumn(options=["Ready", "Sold", "Deactivate"], width="small"),
                        "Sold on": st.column_config.TextColumn(help="For sold accounts, e.g. 15/09/2026"),
