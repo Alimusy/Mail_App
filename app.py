@@ -190,7 +190,9 @@ if not st.session_state.get("games_backfilled"):
     G.backfill_from_labels(S)
     st.session_state.games_backfilled = True
 
-_checked, _unreadable = key_check(S, VAULT)
+if "key_check" not in st.session_state:
+    st.session_state.key_check = key_check(S, VAULT)
+_checked, _unreadable = st.session_state.key_check
 if _unreadable and not VAULT.ready:
     st.error("SECRET_KEY is missing, so the saved passwords and 2 step keys cannot be opened. "
              "Add the same key you used before to the app secrets and reboot. "
@@ -497,7 +499,13 @@ if qf.strip():
     st.write("")
 
 tab_today, tab_games, tab_setup, tab_mail, tab_acc, tab_sales, tab_gen, tab_store = st.tabs(
-    ["Today", "Games", "Set up", "Inbox", "Accounts", "Sales", "Generate", "Backup"])
+    ["Today", "Games", "Set up", "Inbox", "Accounts", "Sales", "Generate", "Backup"],
+    key="main_tab", on_change="rerun")
+ALL_TABS = cfg("EAGER_TABS") == "1"  # tests render every tab; the live app only builds the one you see
+
+
+def showing(tab):
+    return ALL_TABS or getattr(tab, "open", True)
 
 # ---------- today ----------
 
@@ -505,64 +513,65 @@ last_backup = float(get_meta(S, "last_backup", "0") or 0)
 backup_due = (n_ready + n_cool + n_pend) > 0 and time.time() - last_backup > 7 * 86400
 
 with tab_today:
-    if backup_due:
-        st.warning("No backup in the last 7 days. Open the Backup tab and download one." if last_backup
-                   else "You have no backup yet. Open the Backup tab and download one.")
-    left, right = st.columns([1, 1], gap="large")
+    if showing(tab_today):
+        if backup_due:
+            st.warning("No backup in the last 7 days. Open the Backup tab and download one." if last_backup
+                       else "You have no backup yet. Open the Backup tab and download one.")
+        left, right = st.columns([1, 1], gap="large")
 
-    with left:
-        html('<div class="eyebrow">Next account to sell</div>')
-        with st.container(border=True):
-            wanted = st.multiselect("Customer wants", GAME_NAMES, key="sell_games",
-                                    placeholder="Customer wants... (any game)")
-            exact = st.toggle("Exactly these games, nothing extra", key="sell_exact") if wanted else False
-            nq = S.query(Address).filter(Address.status == "available", IS_SET_UP)
-            if wanted:
-                nq = nq.filter(Address.id.in_(ids_with_games(wanted)))
-            sell_card(nq, "today", wanted, exact,
-                      "No ready account has these games." if wanted else "No accounts ready. Set some up in the Set up tab.")
+        with left:
+            html('<div class="eyebrow">Next account to sell</div>')
+            with st.container(border=True):
+                wanted = st.multiselect("Customer wants", GAME_NAMES, key="sell_games",
+                                        placeholder="Customer wants... (any game)")
+                exact = st.toggle("Exactly these games, nothing extra", key="sell_exact") if wanted else False
+                nq = S.query(Address).filter(Address.status == "available", IS_SET_UP)
+                if wanted:
+                    nq = nq.filter(Address.id.in_(ids_with_games(wanted)))
+                sell_card(nq, "today", wanted, exact,
+                          "No ready account has these games." if wanted else "No accounts ready. Set some up in the Set up tab.")
 
-        html('<div class="eyebrow" style="margin-top:22px">Recent codes from Sony</div>')
-        codes = (S.query(Message).filter(Message.code != "")
-                 .order_by(Message.received_at.desc()).limit(6).all())
-        if not codes:
-            html('<div class="empty">Codes from Sony emails will appear here.</div>')
-        else:
-            html("".join(
-                f'<div class="row"><span><span class="addr" style="font-size:13.5px">{e(c.to_addr)}</span></span>'
-                f'<span><code style="font-size:15px;letter-spacing:2px">{e(c.code)}</code>'
-                f'&nbsp;&nbsp;<span class="r">{e(short(c.received_at))}</span></span></div>' for c in codes))
+            html('<div class="eyebrow" style="margin-top:22px">Recent codes from Sony</div>')
+            codes = (S.query(Message).filter(Message.code != "")
+                     .order_by(Message.received_at.desc()).limit(6).all())
+            if not codes:
+                html('<div class="empty">Codes from Sony emails will appear here.</div>')
+            else:
+                html("".join(
+                    f'<div class="row"><span><span class="addr" style="font-size:13.5px">{e(c.to_addr)}</span></span>'
+                    f'<span><code style="font-size:15px;letter-spacing:2px">{e(c.code)}</code>'
+                    f'&nbsp;&nbsp;<span class="r">{e(short(c.received_at))}</span></span></div>' for c in codes))
 
-    with right:
-        html('<div class="eyebrow">Deactivate on PSN</div>')
-        pend = (S.query(Address).filter(Address.status == "pending_deactivation")
-                .order_by(Address.cool_until).all())
-        pend_games = G.games_by_account(S, [a.id for a in pend])
-        with st.container(border=True):
-            if not pend:
-                html('<div class="empty">Nothing to deactivate.</div>')
-            for a in pend:
-                c1, c2 = st.columns([4, 1], vertical_alignment="center")
-                html(f'<div class="addr" style="font-size:13.5px">{e(a.email)}</div>'
-                     f'<div class="meta">{e(games_text(pend_games.get(a.id)))} · used {e(day(a.delivered_at))}</div>', c1)
-                if c2.button("Done", key=f"deact_{a.id}", help="Deactivated on PSN. Return it to the pool.",
-                             width="stretch"):
-                    set_status(a, "available", MONTHS)
-                    S.commit()
-                    st.toast(f"{a.email} is ready to sell again.")
-                    st.rerun()
+        with right:
+            html('<div class="eyebrow">Deactivate on PSN</div>')
+            pend = (S.query(Address).filter(Address.status == "pending_deactivation")
+                    .order_by(Address.cool_until).all())
+            pend_games = G.games_by_account(S, [a.id for a in pend])
+            with st.container(border=True):
+                if not pend:
+                    html('<div class="empty">Nothing to deactivate.</div>')
+                for a in pend:
+                    c1, c2 = st.columns([4, 1], vertical_alignment="center")
+                    html(f'<div class="addr" style="font-size:13.5px">{e(a.email)}</div>'
+                         f'<div class="meta">{e(games_text(pend_games.get(a.id)))} · used {e(day(a.delivered_at))}</div>', c1)
+                    if c2.button("Done", key=f"deact_{a.id}", help="Deactivated on PSN. Return it to the pool.",
+                                 width="stretch"):
+                        set_status(a, "available", MONTHS)
+                        S.commit()
+                        st.toast(f"{a.email} is ready to sell again.")
+                        st.rerun()
 
-        html('<div class="eyebrow" style="margin-top:22px">Cooldown ending in 14 days</div>')
-        soon = (S.query(Address).filter(Address.status.in_(COOLING), Address.cool_until <= soon_cut)
-                .order_by(Address.cool_until).all())
-        if not soon:
-            html('<div class="empty">Nothing ends in the next two weeks.</div>')
-        else:
-            html("".join(
-                f'<div class="row" style="display:block"><div style="display:flex;justify-content:space-between">'
-                f'<span class="addr" style="font-size:13.5px">{e(a.email)}</span>'
-                f'<span class="r">{"today" if days_left(a) <= 0 else f"{days_left(a)} days"}</span></div>'
-                f'{ui.bar(progress(a))}</div>' for a in soon))
+            html('<div class="eyebrow" style="margin-top:22px">Cooldown ending in 14 days</div>')
+            soon = (S.query(Address).filter(Address.status.in_(COOLING), Address.cool_until <= soon_cut)
+                    .order_by(Address.cool_until).all())
+            if not soon:
+                html('<div class="empty">Nothing ends in the next two weeks.</div>')
+            else:
+                html("".join(
+                    f'<div class="row" style="display:block"><div style="display:flex;justify-content:space-between">'
+                    f'<span class="addr" style="font-size:13.5px">{e(a.email)}</span>'
+                    f'<span class="r">{"today" if days_left(a) <= 0 else f"{days_left(a)} days"}</span></div>'
+                    f'{ui.bar(progress(a))}</div>' for a in soon))
 
 # ---------- games (folders) ----------
 
@@ -596,573 +605,580 @@ def folder_grid(items, kind):
 
 
 with tab_games:
-    folder = st.session_state.get("folder")
-    if not folder:
-        view = st.segmented_control("View", ["Bundles", "Single games"], default="Bundles", key="games_view",
-                                    label_visibility="collapsed") or "Bundles"
-        if view == "Bundles":
-            html('<div class="meta" style="margin:4px 0 12px">Accounts grouped by their exact games. '
-                 'These folders appear and disappear on their own as you tag accounts.</div>')
-            items = [dict(b, ref=list(b["key"])) for b in G.bundles(S)]
-            folder_grid(items, "bundle")
+    if showing(tab_games):
+        folder = st.session_state.get("folder")
+        if not folder:
+            view = st.segmented_control("View", ["Bundles", "Single games"], default="Bundles", key="games_view",
+                                        label_visibility="collapsed") or "Bundles"
+            if view == "Bundles":
+                html('<div class="meta" style="margin:4px 0 12px">Accounts grouped by their exact games. '
+                     'These folders appear and disappear on their own as you tag accounts.</div>')
+                items = [dict(b, ref=list(b["key"])) for b in G.bundles(S)]
+                folder_grid(items, "bundle")
+            else:
+                with st.form("new_game", border=False):
+                    n1, n2 = st.columns([3, 1], vertical_alignment="bottom")
+                    new_name = n1.text_input("New game", placeholder="Add a game, e.g. Spider-Man 2",
+                                             label_visibility="collapsed")
+                    if n2.form_submit_button("Add game", width="stretch") and G.clean_name(new_name):
+                        G.get_or_create(S, new_name)
+                        S.commit()
+                        st.rerun()
+                stats = G.folder_stats(S)
+                empty = {"ready": 0, "setup": 0, "cooling": 0, "pending": 0, "total": 0}
+                items = [dict(stats.get(g.id, empty), title=g.name, ref=g.id) for g in GAMES]
+                folder_grid(items, "game")
         else:
-            with st.form("new_game", border=False):
-                n1, n2 = st.columns([3, 1], vertical_alignment="bottom")
-                new_name = n1.text_input("New game", placeholder="Add a game, e.g. Spider-Man 2",
-                                         label_visibility="collapsed")
-                if n2.form_submit_button("Add game", width="stretch") and G.clean_name(new_name):
-                    G.get_or_create(S, new_name)
-                    S.commit()
-                    st.rerun()
-            stats = G.folder_stats(S)
-            empty = {"ready": 0, "setup": 0, "cooling": 0, "pending": 0, "total": 0}
-            items = [dict(stats.get(g.id, empty), title=g.name, ref=g.id) for g in GAMES]
-            folder_grid(items, "game")
-    else:
-        kind, ref, title = folder["kind"], folder["ref"], folder["title"]
-        top1, top2 = st.columns([1, 5], vertical_alignment="center")
-        if top1.button("All folders"):
-            st.session_state.pop("folder")
-            st.rerun()
-
-        if kind == "game":
-            game = S.get(G.Game, ref)
-            if not game:
+            kind, ref, title = folder["kind"], folder["ref"], folder["title"]
+            top1, top2 = st.columns([1, 5], vertical_alignment="center")
+            if top1.button("All folders"):
                 st.session_state.pop("folder")
                 st.rerun()
-            title = game.name
-            members = S.query(Address).filter(Address.id.in_(ids_with_games([game.name])))
-        else:
-            match = next((b for b in G.bundles(S) if list(b["key"]) == list(ref)), None)
-            ids = match["ids"] if match else []
-            members = S.query(Address).filter(Address.id.in_(ids)) if ids else None
-        html(f'<div style="font-weight:600;font-size:18px">{e(title)}</div>'
-             f'<div class="meta">{"Game folder: every account that includes this game" if kind == "game" else "Bundle: accounts with exactly these games"}</div>',
-             top2)
 
-        rows = members.order_by(Address.id.desc()).all() if members is not None else []
-        if not rows:
-            html('<div class="empty">No accounts in this folder now.</div>')
-        else:
-            left, right = st.columns([1, 1.7], gap="large")
-            with left:
-                html('<div class="eyebrow">Next account to sell from here</div>')
-                with st.container(border=True):
-                    ready_q = members.filter(Address.status == "available", IS_SET_UP)
-                    sell_card(ready_q, f"folder_{kind}", empty_text="Nothing ready in this folder.")
-                if kind == "game":
-                    with st.expander("Rename or remove this folder"):
-                        rn = st.text_input("New name", value=game.name, key=f"rn_{game.id}")
-                        html('<div class="meta">Renaming to a name that already exists merges the two folders.</div>')
-                        if st.button("Rename", key=f"rn_btn_{game.id}"):
-                            kept = G.rename(S, game, rn)
-                            S.commit()
-                            open_folder("game", kept.id, kept.name)
-                            st.rerun()
-                        st.divider()
-                        sure = st.checkbox("Remove the folder. The accounts stay.", key=f"rmg_ok_{game.id}")
-                        if st.button("Remove folder", disabled=not sure, key=f"rmg_{game.id}"):
-                            G.delete_game(S, game)
-                            S.commit()
-                            st.session_state.pop("folder")
-                            st.rerun()
-            with right:
-                gba = G.games_by_account(S, [a.id for a in rows])
-                def state(a):
-                    if a.status == "available":
-                        return "Ready" if a.account_created_at else "To set up"
-                    return ui.LABELS.get(a.status, a.status)
-
-                fdf = pd.DataFrame([{
-                    "Pick": False, "id": a.id,
-                    "Email": a.email.removesuffix("@" + DOMAIN) if PHONE else a.email, "State": state(a),
-                    **({"Games": games_text(gba.get(a.id))} if kind == "game" and not PHONE else {}),
-                    **({} if PHONE else {"Free after": day(a.cool_until)}),
-                } for a in rows])
-                picked_df = st.data_editor(
-                    fdf, hide_index=True, width="stretch", key=f"fold_tbl_{kind}_{ref}",
-                    disabled=[c for c in fdf.columns if c != "Pick"],
-                    column_config={"id": None, "Pick": st.column_config.CheckboxColumn(" ", width=40),
-                                   "State": st.column_config.TextColumn(width="small")})
-                chosen = [int(i) for i in picked_df.loc[picked_df["Pick"], "id"]]
-                html(f'<div class="meta">{len(rows):,} accounts. Tick some to change their games.</div>')
-                if chosen:
-                    with st.container(border=True):
-                        html(f'<div class="eyebrow">{len(chosen)} selected</div>')
-                        ch_games = st.multiselect("Games", GAME_NAMES, key=f"bulk_games_{kind}_{ref}",
-                                                  accept_new_options=True, label_visibility="collapsed",
-                                                  placeholder="Games to add or remove")
-                        a1, a2, a3 = st.columns(3)
-                        if a1.button("Add games", disabled=not ch_games, width="stretch"):
-                            for name in ch_games:
-                                G.add_to_game(S, G.get_or_create(S, name), chosen)
-                            S.commit()
-                            st.toast(f"Added {', '.join(ch_games)} to {len(chosen)} account(s).")
-                            st.rerun()
-                        if a2.button("Remove games", disabled=not ch_games, width="stretch"):
-                            for name in ch_games:
-                                g = GAME_BY_NAME.get(name)
-                                if g:
-                                    G.remove_from_game(S, g, chosen)
-                            S.commit()
-                            st.toast(f"Removed {', '.join(ch_games)} from {len(chosen)} account(s).")
-                            st.rerun()
-                        if kind == "game" and a3.button("Take out of folder", width="stretch"):
-                            G.remove_from_game(S, game, chosen)
-                            S.commit()
-                            st.rerun()
-
-            with st.expander("Make new emails for this folder"):
-                folder_games = [game.name] if kind == "game" else list(match["names"] if match else [])
-                g1, g2 = st.columns([1, 2], vertical_alignment="bottom")
-                n_new = g1.number_input("How many", min_value=1, max_value=500, value=10, key=f"fold_gen_n_{kind}_{ref}")
-                if g2.button(f"Make {int(n_new)} emails tagged {games_text(folder_games)}", key=f"fold_gen_{kind}_{ref}"):
-                    made = generate(S, n_new, DOMAIN, "", "", 8)
-                    new_ids = [i for (i,) in S.query(Address.id).filter(Address.email.in_(made))]
-                    for name in folder_games:
-                        G.add_to_game(S, G.get_or_create(S, name), new_ids)
-                    S.commit()
-                    st.toast(f"{len(made)} emails made. Set them up in the Set up tab.")
+            if kind == "game":
+                game = S.get(G.Game, ref)
+                if not game:
+                    st.session_state.pop("folder")
                     st.rerun()
+                title = game.name
+                members = S.query(Address).filter(Address.id.in_(ids_with_games([game.name])))
+            else:
+                match = next((b for b in G.bundles(S) if list(b["key"]) == list(ref)), None)
+                ids = match["ids"] if match else []
+                members = S.query(Address).filter(Address.id.in_(ids)) if ids else None
+            html(f'<div style="font-weight:600;font-size:18px">{e(title)}</div>'
+                 f'<div class="meta">{"Game folder: every account that includes this game" if kind == "game" else "Bundle: accounts with exactly these games"}</div>',
+                 top2)
+
+            rows = members.order_by(Address.id.desc()).all() if members is not None else []
+            if not rows:
+                html('<div class="empty">No accounts in this folder now.</div>')
+            else:
+                left, right = st.columns([1, 1.7], gap="large")
+                with left:
+                    html('<div class="eyebrow">Next account to sell from here</div>')
+                    with st.container(border=True):
+                        ready_q = members.filter(Address.status == "available", IS_SET_UP)
+                        sell_card(ready_q, f"folder_{kind}", empty_text="Nothing ready in this folder.")
+                    if kind == "game":
+                        with st.expander("Rename or remove this folder"):
+                            rn = st.text_input("New name", value=game.name, key=f"rn_{game.id}")
+                            html('<div class="meta">Renaming to a name that already exists merges the two folders.</div>')
+                            if st.button("Rename", key=f"rn_btn_{game.id}"):
+                                kept = G.rename(S, game, rn)
+                                S.commit()
+                                open_folder("game", kept.id, kept.name)
+                                st.rerun()
+                            st.divider()
+                            sure = st.checkbox("Remove the folder. The accounts stay.", key=f"rmg_ok_{game.id}")
+                            if st.button("Remove folder", disabled=not sure, key=f"rmg_{game.id}"):
+                                G.delete_game(S, game)
+                                S.commit()
+                                st.session_state.pop("folder")
+                                st.rerun()
+                with right:
+                    gba = G.games_by_account(S, [a.id for a in rows])
+                    def state(a):
+                        if a.status == "available":
+                            return "Ready" if a.account_created_at else "To set up"
+                        return ui.LABELS.get(a.status, a.status)
+
+                    fdf = pd.DataFrame([{
+                        "Pick": False, "id": a.id,
+                        "Email": a.email.removesuffix("@" + DOMAIN) if PHONE else a.email, "State": state(a),
+                        **({"Games": games_text(gba.get(a.id))} if kind == "game" and not PHONE else {}),
+                        **({} if PHONE else {"Free after": day(a.cool_until)}),
+                    } for a in rows])
+                    picked_df = st.data_editor(
+                        fdf, hide_index=True, width="stretch", key=f"fold_tbl_{kind}_{ref}",
+                        disabled=[c for c in fdf.columns if c != "Pick"],
+                        column_config={"id": None, "Pick": st.column_config.CheckboxColumn(" ", width=40),
+                                       "State": st.column_config.TextColumn(width="small")})
+                    chosen = [int(i) for i in picked_df.loc[picked_df["Pick"], "id"]]
+                    html(f'<div class="meta">{len(rows):,} accounts. Tick some to change their games.</div>')
+                    if chosen:
+                        with st.container(border=True):
+                            html(f'<div class="eyebrow">{len(chosen)} selected</div>')
+                            ch_games = st.multiselect("Games", GAME_NAMES, key=f"bulk_games_{kind}_{ref}",
+                                                      accept_new_options=True, label_visibility="collapsed",
+                                                      placeholder="Games to add or remove")
+                            a1, a2, a3 = st.columns(3)
+                            if a1.button("Add games", disabled=not ch_games, width="stretch"):
+                                for name in ch_games:
+                                    G.add_to_game(S, G.get_or_create(S, name), chosen)
+                                S.commit()
+                                st.toast(f"Added {', '.join(ch_games)} to {len(chosen)} account(s).")
+                                st.rerun()
+                            if a2.button("Remove games", disabled=not ch_games, width="stretch"):
+                                for name in ch_games:
+                                    g = GAME_BY_NAME.get(name)
+                                    if g:
+                                        G.remove_from_game(S, g, chosen)
+                                S.commit()
+                                st.toast(f"Removed {', '.join(ch_games)} from {len(chosen)} account(s).")
+                                st.rerun()
+                            if kind == "game" and a3.button("Take out of folder", width="stretch"):
+                                G.remove_from_game(S, game, chosen)
+                                S.commit()
+                                st.rerun()
+
+                with st.expander("Make new emails for this folder"):
+                    folder_games = [game.name] if kind == "game" else list(match["names"] if match else [])
+                    g1, g2 = st.columns([1, 2], vertical_alignment="bottom")
+                    n_new = g1.number_input("How many", min_value=1, max_value=500, value=10, key=f"fold_gen_n_{kind}_{ref}")
+                    if g2.button(f"Make {int(n_new)} emails tagged {games_text(folder_games)}", key=f"fold_gen_{kind}_{ref}"):
+                        made = generate(S, n_new, DOMAIN, "", "", 8)
+                        new_ids = [i for (i,) in S.query(Address.id).filter(Address.email.in_(made))]
+                        for name in folder_games:
+                            G.add_to_game(S, G.get_or_create(S, name), new_ids)
+                        S.commit()
+                        st.toast(f"{len(made)} emails made. Set them up in the Set up tab.")
+                        st.rerun()
 
 # ---------- set up ----------
 
 with tab_setup:
-    if not VAULT.ready:
-        vault_setup_notice()
-    else:
-        f1, f2 = st.columns([1, 2])
-        su_game = f1.selectbox("Game", ["Any game"] + GAME_NAMES, key="setup_game", label_visibility="collapsed")
-        uq = S.query(Address).filter(Address.status == "available", NOT_SET_UP)
-        if su_game != "Any game":
-            uq = uq.filter(Address.id.in_(ids_with_games([su_game])))
-        pool = uq.order_by(Address.id).limit(200).all()
-        if not pool:
-            html('<div class="empty">Every email is set up. Make more in the Generate tab.</div>')
+    if showing(tab_setup):
+        if not VAULT.ready:
+            vault_setup_notice()
         else:
-            ids = [a.id for a in pool]
-            if st.session_state.get("setup_id") not in ids:
-                st.session_state.setup_id = ids[0]
-            cur = next(a for a in pool if a.id == st.session_state.setup_id)
-            html(f'<div class="meta" style="padding-top:8px">{uq.count():,} emails waiting to be set up</div>', f2)
+            f1, f2 = st.columns([1, 2])
+            su_game = f1.selectbox("Game", ["Any game"] + GAME_NAMES, key="setup_game", label_visibility="collapsed")
+            uq = S.query(Address).filter(Address.status == "available", NOT_SET_UP)
+            if su_game != "Any game":
+                uq = uq.filter(Address.id.in_(ids_with_games([su_game])))
+            pool = uq.order_by(Address.id).limit(200).all()
+            if not pool:
+                html('<div class="empty">Every email is set up. Make more in the Generate tab.</div>')
+            else:
+                ids = [a.id for a in pool]
+                if st.session_state.get("setup_id") not in ids:
+                    st.session_state.setup_id = ids[0]
+                cur = next(a for a in pool if a.id == st.session_state.setup_id)
+                html(f'<div class="meta" style="padding-top:8px">{uq.count():,} emails waiting to be set up</div>', f2)
 
-            pw_key = f"setup_pw_{cur.id}"
-            if pw_key not in st.session_state:
-                st.session_state[pw_key] = new_password()
+                pw_key = f"setup_pw_{cur.id}"
+                if pw_key not in st.session_state:
+                    st.session_state[pw_key] = new_password()
 
-            left, right = st.columns([1.1, 1], gap="large")
-            with left:
-                with st.container(border=True):
-                    html('<div class="eyebrow">1 &nbsp; Email</div>')
-                    st.code(cur.email, language=None)
-
-                    html('<div class="eyebrow" style="margin-top:12px">2 &nbsp; Password</div>')
-                    st.code(st.session_state[pw_key], language=None)
-                    if st.button("New password", key=f"regen_{cur.id}"):
-                        st.session_state[pw_key] = new_password()
-                        st.rerun()
-
-                    html('<div class="eyebrow" style="margin-top:12px">3 &nbsp; Games on this account</div>')
-                    cur_games = G.games_by_account(S, [cur.id]).get(cur.id, [])
-                    su_games = st.multiselect("Games", GAME_NAMES, default=cur_games, key=f"games_{cur.id}",
-                                              accept_new_options=True, label_visibility="collapsed",
-                                              placeholder="Pick games, or type a new one and press Enter")
-
-                    html('<div class="eyebrow" style="margin-top:12px">4 &nbsp; Online ID</div>')
-                    psn_id = st.text_input("Online ID", key=f"psn_{cur.id}", placeholder="Optional",
-                                           label_visibility="collapsed", max_chars=16)
-
-                    html('<div class="eyebrow" style="margin-top:12px">5 &nbsp; 2 step key</div>')
-                    raw_key = st.text_input("2 step key", key=f"totp_{cur.id}", label_visibility="collapsed",
-                                            placeholder="Paste the key shown under the QR code",
-                                            type="password")
-                    key = clean_totp(raw_key)
-                    if raw_key and not key:
-                        st.warning("That doesn't look like a 2 step key. Copy the letters under the QR code.")
-                    if key:
-                        live_totp(key, "Type this code on PlayStation to finish 2 step setup")
-
-                    st.write("")
-                    b1, b2 = st.columns([1.3, 1])
-                    if b1.button("Save account", type="primary", width="stretch", key=f"save_{cur.id}"):
-                        cur.password_enc = VAULT.lock(st.session_state[pw_key])
-                        cur.totp_enc = VAULT.lock(key) if key else ""
-                        cur.psn_id = (psn_id or "").strip()[:40]
-                        cur.account_created_at = utcnow()
-                        G.set_games(S, cur, su_games)
-                        S.commit()
-                        for k in (pw_key, f"psn_{cur.id}", f"totp_{cur.id}", f"games_{cur.id}", "setup_id"):
-                            st.session_state.pop(k, None)
-                        st.toast(f"{cur.email} saved. It is ready to sell"
-                                 + ("." if key else ", but has no 2 step key."))
-                        st.rerun()
-                    if b2.button("Skip this email", width="stretch", key=f"skip_{cur.id}"):
-                        later = [i for i in ids if i > cur.id] or ids
-                        st.session_state.setup_id = later[0]
-                        st.rerun()
-
-            with right:
-                html('<div class="eyebrow">On PlayStation</div>')
-                html('<div class="meta" style="line-height:1.9">'
-                     '1. Start a new account and paste the email and password.<br>'
-                     '2. Sony emails a link or code. It shows up below within a minute.<br>'
-                     '3. Turn on 2 step verification with an authenticator app.<br>'
-                     '4. Copy the key under the QR code into step 5 here.<br>'
-                     '5. Type the code the app shows, then press Save account.</div>')
-                st.write("")
-                h1, h2 = st.columns([2, 1], vertical_alignment="center")
-                html('<div class="eyebrow">Mail for this email</div>', h1)
-                if h2.button("Refresh", key="setup_refresh", width="stretch"):
-                    with st.spinner("Checking"):
-                        sync_and_report(S)
-                    st.rerun()
-                recent = mail_for(cur.email, 4)
-                if not recent:
-                    html('<div class="empty">Nothing yet. Sony\'s email will appear here.</div>')
-                for m in recent:
+                left, right = st.columns([1.1, 1], gap="large")
+                with left:
                     with st.container(border=True):
-                        html(f'<div class="meta"><b>{e(m.subject or "(no subject)")}</b> · {e(short(m.received_at))}</div>')
-                        if m.code:
-                            st.code(m.code, language=None)
-                        with st.expander("Show email"):
-                            st.text(VAULT.unlock_text(m.text)[:4000])
+                        html('<div class="eyebrow">1 &nbsp; Email</div>')
+                        st.code(cur.email, language=None)
+
+                        html('<div class="eyebrow" style="margin-top:12px">2 &nbsp; Password</div>')
+                        st.code(st.session_state[pw_key], language=None)
+                        if st.button("New password", key=f"regen_{cur.id}"):
+                            st.session_state[pw_key] = new_password()
+                            st.rerun()
+
+                        html('<div class="eyebrow" style="margin-top:12px">3 &nbsp; Games on this account</div>')
+                        cur_games = G.games_by_account(S, [cur.id]).get(cur.id, [])
+                        su_games = st.multiselect("Games", GAME_NAMES, default=cur_games, key=f"games_{cur.id}",
+                                                  accept_new_options=True, label_visibility="collapsed",
+                                                  placeholder="Pick games, or type a new one and press Enter")
+
+                        html('<div class="eyebrow" style="margin-top:12px">4 &nbsp; Online ID</div>')
+                        psn_id = st.text_input("Online ID", key=f"psn_{cur.id}", placeholder="Optional",
+                                               label_visibility="collapsed", max_chars=16)
+
+                        html('<div class="eyebrow" style="margin-top:12px">5 &nbsp; 2 step key</div>')
+                        raw_key = st.text_input("2 step key", key=f"totp_{cur.id}", label_visibility="collapsed",
+                                                placeholder="Paste the key shown under the QR code",
+                                                type="password")
+                        key = clean_totp(raw_key)
+                        if raw_key and not key:
+                            st.warning("That doesn't look like a 2 step key. Copy the letters under the QR code.")
+                        if key:
+                            live_totp(key, "Type this code on PlayStation to finish 2 step setup")
+
+                        st.write("")
+                        b1, b2 = st.columns([1.3, 1])
+                        if b1.button("Save account", type="primary", width="stretch", key=f"save_{cur.id}"):
+                            cur.password_enc = VAULT.lock(st.session_state[pw_key])
+                            cur.totp_enc = VAULT.lock(key) if key else ""
+                            cur.psn_id = (psn_id or "").strip()[:40]
+                            cur.account_created_at = utcnow()
+                            G.set_games(S, cur, su_games)
+                            st.session_state.pop("key_check", None)
+                            S.commit()
+                            for k in (pw_key, f"psn_{cur.id}", f"totp_{cur.id}", f"games_{cur.id}", "setup_id"):
+                                st.session_state.pop(k, None)
+                            st.toast(f"{cur.email} saved. It is ready to sell"
+                                     + ("." if key else ", but has no 2 step key."))
+                            st.rerun()
+                        if b2.button("Skip this email", width="stretch", key=f"skip_{cur.id}"):
+                            later = [i for i in ids if i > cur.id] or ids
+                            st.session_state.setup_id = later[0]
+                            st.rerun()
+
+                with right:
+                    html('<div class="eyebrow">On PlayStation</div>')
+                    html('<div class="meta" style="line-height:1.9">'
+                         '1. Start a new account and paste the email and password.<br>'
+                         '2. Sony emails a link or code. It shows up below within a minute.<br>'
+                         '3. Turn on 2 step verification with an authenticator app.<br>'
+                         '4. Copy the key under the QR code into step 5 here.<br>'
+                         '5. Type the code the app shows, then press Save account.</div>')
+                    st.write("")
+                    h1, h2 = st.columns([2, 1], vertical_alignment="center")
+                    html('<div class="eyebrow">Mail for this email</div>', h1)
+                    if h2.button("Refresh", key="setup_refresh", width="stretch"):
+                        with st.spinner("Checking"):
+                            sync_and_report(S)
+                        st.rerun()
+                    recent = mail_for(cur.email, 4)
+                    if not recent:
+                        html('<div class="empty">Nothing yet. Sony\'s email will appear here.</div>')
+                    for m in recent:
+                        with st.container(border=True):
+                            html(f'<div class="meta"><b>{e(m.subject or "(no subject)")}</b> · {e(short(m.received_at))}</div>')
+                            if m.code:
+                                st.code(m.code, language=None)
+                            with st.expander("Show email"):
+                                st.text(VAULT.unlock_text(m.text)[:4000])
 
 # ---------- inbox ----------
 
 with tab_mail:
-    f1, f2, f3 = st.columns([3, 1, 1], vertical_alignment="bottom")
-    q = f1.text_input("Search", key="q_inbox", placeholder="Search address, sender or subject",
-                      label_visibility="collapsed").strip().lower()
-    folder = f2.selectbox("Folder", ["All folders"] + IMAP_FOLDERS, label_visibility="collapsed")
-    only_codes = f3.toggle("With codes only")
-    query = S.query(Message)
-    if q:
-        like = f"%{q}%"
-        query = query.filter(Message.to_addr.like(like) | func.lower(Message.subject).like(like)
-                             | func.lower(Message.from_addr).like(like))
-    if only_codes:
-        query = query.filter(Message.code != "")
-    if folder != "All folders":
-        query = query.filter(Message.folder == folder)
-    total = query.count()
-    rows = query.order_by(Message.received_at.desc()).limit(100).all()
+    if showing(tab_mail):
+        f1, f2, f3 = st.columns([3, 1, 1], vertical_alignment="bottom")
+        q = f1.text_input("Search", key="q_inbox", placeholder="Search address, sender or subject",
+                          label_visibility="collapsed").strip().lower()
+        folder = f2.selectbox("Folder", ["All folders"] + IMAP_FOLDERS, label_visibility="collapsed")
+        only_codes = f3.toggle("With codes only")
+        query = S.query(Message)
+        if q:
+            like = f"%{q}%"
+            query = query.filter(Message.to_addr.like(like) | func.lower(Message.subject).like(like)
+                                 | func.lower(Message.from_addr).like(like))
+        if only_codes:
+            query = query.filter(Message.code != "")
+        if folder != "All folders":
+            query = query.filter(Message.folder == folder)
+        total = query.count()
+        rows = query.order_by(Message.received_at.desc()).limit(100).all()
 
-    if not rows:
-        html('<div class="empty">No mail yet. Send a test email to any address on your domain, '
-             'then press Check for new mail.</div>')
-    elif PHONE:
-        message_list(rows, "inbox_list")
-        html(f'<div class="meta">{total:,} emails{" · newest 100 shown" if total > 100 else ""}</div>')
-    else:
-        lcol, rcol = st.columns([1.5, 1], gap="medium")
-        with lcol:
-            sel = message_table(rows, "inbox_table")
+        if not rows:
+            html('<div class="empty">No mail yet. Send a test email to any address on your domain, '
+                 'then press Check for new mail.</div>')
+        elif PHONE:
+            message_list(rows, "inbox_list")
             html(f'<div class="meta">{total:,} emails{" · newest 100 shown" if total > 100 else ""}</div>')
-        with rcol:
-            if sel:
-                message_view(sel)
-            else:
-                html('<div class="empty">Select an email to read it.</div>')
+        else:
+            lcol, rcol = st.columns([1.5, 1], gap="medium")
+            with lcol:
+                sel = message_table(rows, "inbox_table")
+                html(f'<div class="meta">{total:,} emails{" · newest 100 shown" if total > 100 else ""}</div>')
+            with rcol:
+                if sel:
+                    message_view(sel)
+                else:
+                    html('<div class="empty">Select an email to read it.</div>')
 
 # ---------- accounts ----------
 
 with tab_acc:
-    c1, c2, c3, c4 = st.columns([1, 1, 1, 2])
-    f_status = c1.selectbox("Status", ["All statuses"] + STATUSES, label_visibility="collapsed",
-                            format_func=lambda s: ui.LABELS.get(s, s))
-    f_setup = c2.selectbox("Set up", ["Set up or not", "Set up", "Not set up"], label_visibility="collapsed")
-    f_games = c3.multiselect("Games", GAME_NAMES, key="acc_games", label_visibility="collapsed",
-                             placeholder="Has games...")
-    f_q = c4.text_input("Search", placeholder="Search email or Online ID", label_visibility="collapsed").strip().lower()
+    if showing(tab_acc):
+        c1, c2, c3, c4 = st.columns([1, 1, 1, 2])
+        f_status = c1.selectbox("Status", ["All statuses"] + STATUSES, label_visibility="collapsed",
+                                format_func=lambda s: ui.LABELS.get(s, s))
+        f_setup = c2.selectbox("Set up", ["Set up or not", "Set up", "Not set up"], label_visibility="collapsed")
+        f_games = c3.multiselect("Games", GAME_NAMES, key="acc_games", label_visibility="collapsed",
+                                 placeholder="Has games...")
+        f_q = c4.text_input("Search", placeholder="Search email or Online ID", label_visibility="collapsed").strip().lower()
 
-    aq = S.query(Address)
-    if f_status != "All statuses":
-        aq = aq.filter(Address.status == f_status)
-    if f_setup == "Set up":
-        aq = aq.filter(IS_SET_UP)
-    elif f_setup == "Not set up":
-        aq = aq.filter(NOT_SET_UP)
-    if f_games:
-        aq = aq.filter(Address.id.in_(ids_with_games(f_games)))
-    if f_q:
-        aq = aq.filter(Address.email.like(f"%{f_q}%") | func.lower(Address.psn_id).like(f"%{f_q}%"))
-    atotal = aq.count()
-    addrs = aq.order_by(Address.id.desc()).limit(500).all()
-    counts = dict(S.query(Message.to_addr, func.count()).group_by(Message.to_addr).all())
-    acc_games = G.games_by_account(S, [a.id for a in addrs])
+        aq = S.query(Address)
+        if f_status != "All statuses":
+            aq = aq.filter(Address.status == f_status)
+        if f_setup == "Set up":
+            aq = aq.filter(IS_SET_UP)
+        elif f_setup == "Not set up":
+            aq = aq.filter(NOT_SET_UP)
+        if f_games:
+            aq = aq.filter(Address.id.in_(ids_with_games(f_games)))
+        if f_q:
+            aq = aq.filter(Address.email.like(f"%{f_q}%") | func.lower(Address.psn_id).like(f"%{f_q}%"))
+        atotal = aq.count()
+        addrs = aq.order_by(Address.id.desc()).limit(500).all()
+        counts = dict(S.query(Message.to_addr, func.count()).group_by(Message.to_addr).all())
+        acc_games = G.games_by_account(S, [a.id for a in addrs])
 
-    if not addrs:
-        html('<div class="empty">Nothing matches. Make addresses in Generate.</div>')
-    if addrs and PHONE:
-        html("".join(
-            f'<div class="row" style="display:block"><div class="addr" style="font-size:13px">{e(a.email)}</div>'
-            f'<div class="meta">{e(account_state(a))} · {e(games_text(acc_games.get(a.id)))}'
-            f'{" · free after " + e(day(a.cool_until)) if a.cool_until else ""}</div></div>'
-            for a in addrs[:60]))
-        html(f'<div class="meta">{atotal:,} emails{", first 60 shown. Search to narrow it down" if atotal > 60 else ""}. '
-             'Choose one below to see or change it.</div>')
-    if addrs and not PHONE:
-        df = pd.DataFrame([{
-            "id": a.id, "Email": a.email, "Status": a.status, "Set up": a.account_created_at is not None,
-            "Games": games_text(acc_games.get(a.id)), "Online ID": a.psn_id or "", "Emails": counts.get(a.email, 0),
-            "Used": day(a.delivered_at), "Free after": day(a.cool_until),
-            "Cooldown": progress(a) if a.status in COOLING else None, "Note": a.note,
-        } for a in addrs])
-        edited = st.data_editor(
-            df, hide_index=True, width="stretch", key="addr_editor",
-            disabled=["id", "Email", "Set up", "Games", "Emails", "Used", "Free after", "Cooldown"],
-            column_config={
-                "id": None,
-                "Status": st.column_config.SelectboxColumn(options=STATUSES, required=True, width="small"),
-                "Set up": st.column_config.CheckboxColumn(width="small"),
-                "Cooldown": st.column_config.ProgressColumn(min_value=0, max_value=1, format="percent", width="small"),
-                "Emails": st.column_config.NumberColumn(width="small"),
-            })
-        b1, b2 = st.columns([1, 4], vertical_alignment="center")
-        if b1.button("Save changes", type="primary"):
-            by_id = {a.id: a for a in addrs}
-            changed = 0
-            for (_, old), (_, new) in zip(df.iterrows(), edited.iterrows()):
-                a = by_id[int(new["id"])]
-                if new["Status"] != old["Status"]:
-                    set_status(a, new["Status"], MONTHS)
-                    changed += 1
-                for col, attr, limit in (("Note", "note", 2000), ("Online ID", "psn_id", 40)):
-                    if (new[col] or "") != (old[col] or ""):
-                        setattr(a, attr, (new[col] or "").strip()[:limit])
+        if not addrs:
+            html('<div class="empty">Nothing matches. Make addresses in Generate.</div>')
+        if addrs and PHONE:
+            html("".join(
+                f'<div class="row" style="display:block"><div class="addr" style="font-size:13px">{e(a.email)}</div>'
+                f'<div class="meta">{e(account_state(a))} · {e(games_text(acc_games.get(a.id)))}'
+                f'{" · free after " + e(day(a.cool_until)) if a.cool_until else ""}</div></div>'
+                for a in addrs[:60]))
+            html(f'<div class="meta">{atotal:,} emails{", first 60 shown. Search to narrow it down" if atotal > 60 else ""}. '
+                 'Choose one below to see or change it.</div>')
+        if addrs and not PHONE:
+            df = pd.DataFrame([{
+                "id": a.id, "Email": a.email, "Status": a.status, "Set up": a.account_created_at is not None,
+                "Games": games_text(acc_games.get(a.id)), "Online ID": a.psn_id or "", "Emails": counts.get(a.email, 0),
+                "Used": day(a.delivered_at), "Free after": day(a.cool_until),
+                "Cooldown": progress(a) if a.status in COOLING else None, "Note": a.note,
+            } for a in addrs])
+            edited = st.data_editor(
+                df, hide_index=True, width="stretch", key="addr_editor",
+                disabled=["id", "Email", "Set up", "Games", "Emails", "Used", "Free after", "Cooldown"],
+                column_config={
+                    "id": None,
+                    "Status": st.column_config.SelectboxColumn(options=STATUSES, required=True, width="small"),
+                    "Set up": st.column_config.CheckboxColumn(width="small"),
+                    "Cooldown": st.column_config.ProgressColumn(min_value=0, max_value=1, format="percent", width="small"),
+                    "Emails": st.column_config.NumberColumn(width="small"),
+                })
+            b1, b2 = st.columns([1, 4], vertical_alignment="center")
+            if b1.button("Save changes", type="primary"):
+                by_id = {a.id: a for a in addrs}
+                changed = 0
+                for (_, old), (_, new) in zip(df.iterrows(), edited.iterrows()):
+                    a = by_id[int(new["id"])]
+                    if new["Status"] != old["Status"]:
+                        set_status(a, new["Status"], MONTHS)
                         changed += 1
-            S.commit()
-            st.toast(f"Saved {changed} change(s).")
-            st.rerun()
-        html(f'<div class="meta">{atotal:,} emails{" · newest 500 shown" if atotal > 500 else ""}. '
-             'Edit Status, Online ID or Note in the table, then save. Change games in the details below, '
-             'or for many accounts at once in the Games tab.</div>', b2)
+                    for col, attr, limit in (("Note", "note", 2000), ("Online ID", "psn_id", 40)):
+                        if (new[col] or "") != (old[col] or ""):
+                            setattr(a, attr, (new[col] or "").strip()[:limit])
+                            changed += 1
+                S.commit()
+                st.toast(f"Saved {changed} change(s).")
+                st.rerun()
+            html(f'<div class="meta">{atotal:,} emails{" · newest 500 shown" if atotal > 500 else ""}. '
+                 'Edit Status, Online ID or Note in the table, then save. Change games in the details below, '
+                 'or for many accounts at once in the Games tab.</div>', b2)
 
-    if addrs:
-        st.write("")
-        html('<div class="eyebrow">Account details</div>')
-        pick = st.selectbox("Open an account", [""] + [a.email for a in addrs], label_visibility="collapsed",
-                            format_func=lambda x: x or "Choose an email")
-        if pick:
-            a = S.query(Address).filter(Address.email == pick).one()
-            d1, d2 = st.columns([1, 1.3], gap="large")
-            with d1:
-                with st.container(border=True):
-                    html(f'<div class="addr">{e(a.email)}</div>')
-                    not_set = "" if a.account_created_at else ' &nbsp;<span class="pill folder">Not set up</span>'
-                    html(f'<div style="margin:8px 0">{pill(a.status)}{not_set}</div>')
-                    html(f'<div class="meta"><b>Games</b> {e(games_text(acc_games.get(a.id)))}'
-                         + (f'<br><b>Online ID</b> {e(a.psn_id)}' if a.psn_id else "")
-                         + (f'<br><b>Set up</b> {e(day(a.account_created_at))}' if a.account_created_at else "")
-                         + (f'<br><b>Used</b> {e(day(a.delivered_at))}' if a.delivered_at else "")
-                         + (f'<br><b>Free after</b> {e(day(a.cool_until))}' if a.cool_until else "") + '</div>')
-                    if a.status in COOLING and a.cool_until:
-                        html(ui.bar(progress(a)))
-                        html(f'<div class="meta" style="margin-top:4px">{max(days_left(a), 0)} days left</div>')
-                    elif a.status == "pending_deactivation":
-                        html('<div class="meta" style="margin-top:8px;color:#92400e">Cooldown is over. '
-                             'Deactivate it on PSN, then set it to Available.</div>')
+        if addrs:
+            st.write("")
+            html('<div class="eyebrow">Account details</div>')
+            pick = st.selectbox("Open an account", [""] + [a.email for a in addrs], label_visibility="collapsed",
+                                format_func=lambda x: x or "Choose an email")
+            if pick:
+                a = S.query(Address).filter(Address.email == pick).one()
+                d1, d2 = st.columns([1, 1.3], gap="large")
+                with d1:
+                    with st.container(border=True):
+                        html(f'<div class="addr">{e(a.email)}</div>')
+                        not_set = "" if a.account_created_at else ' &nbsp;<span class="pill folder">Not set up</span>'
+                        html(f'<div style="margin:8px 0">{pill(a.status)}{not_set}</div>')
+                        html(f'<div class="meta"><b>Games</b> {e(games_text(acc_games.get(a.id)))}'
+                             + (f'<br><b>Online ID</b> {e(a.psn_id)}' if a.psn_id else "")
+                             + (f'<br><b>Set up</b> {e(day(a.account_created_at))}' if a.account_created_at else "")
+                             + (f'<br><b>Used</b> {e(day(a.delivered_at))}' if a.delivered_at else "")
+                             + (f'<br><b>Free after</b> {e(day(a.cool_until))}' if a.cool_until else "") + '</div>')
+                        if a.status in COOLING and a.cool_until:
+                            html(ui.bar(progress(a)))
+                            html(f'<div class="meta" style="margin-top:4px">{max(days_left(a), 0)} days left</div>')
+                        elif a.status == "pending_deactivation":
+                            html('<div class="meta" style="margin-top:8px;color:#92400e">Cooldown is over. '
+                                 'Deactivate it on PSN, then set it to Available.</div>')
 
-                    if a.account_created_at and VAULT.ready:
-                        pw = VAULT.unlock(a.password_enc)
-                        if pw:
-                            html('<div class="eyebrow" style="margin-top:12px">Password</div>')
-                            if st.toggle("Show password", key=f"show_acc_{a.id}"):
-                                st.code(pw, language=None)
-                        k = VAULT.unlock(a.totp_enc)
-                        if k:
-                            live_totp(k, "2 step code")
-                        elif a.password_enc:
-                            html('<div class="meta" style="margin-top:6px">No 2 step key saved.</div>')
+                        if a.account_created_at and VAULT.ready:
+                            pw = VAULT.unlock(a.password_enc)
+                            if pw:
+                                html('<div class="eyebrow" style="margin-top:12px">Password</div>')
+                                if st.toggle("Show password", key=f"show_acc_{a.id}"):
+                                    st.code(pw, language=None)
+                            k = VAULT.unlock(a.totp_enc)
+                            if k:
+                                live_totp(k, "2 step code")
+                            elif a.password_enc:
+                                html('<div class="meta" style="margin-top:6px">No 2 step key saved.</div>')
 
-                    with st.expander("Edit"):
-                        new_status = st.selectbox("Status", STATUSES, index=STATUSES.index(a.status),
-                                                  format_func=lambda s: ui.LABELS.get(s, s), key="one_status")
-                        used_on = st.date_input("Date it was sold",
-                                                value=(aware(a.delivered_at) or utcnow()).astimezone(LAGOS).date(),
-                                                help="For accounts sold before you started using this app. "
-                                                     "The timer counts from this date.")
-                        new_games = st.multiselect("Games", GAME_NAMES, default=acc_games.get(a.id, []),
-                                                   key=f"acc_games_{a.id}", accept_new_options=True,
-                                                   placeholder="Pick games, or type a new one")
-                        new_psn = st.text_input("Online ID", value=a.psn_id or "", key=f"acc_psn_{a.id}", max_chars=40)
-                        new_note = st.text_input("Note", value=a.note or "", key=f"acc_note_{a.id}")
-                        new_pw = st.text_input("Change password", type="password", placeholder="Leave empty to keep")
-                        new_key_raw = st.text_input("Change 2 step key", type="password", placeholder="Leave empty to keep")
-                        if st.button("Update", type="primary"):
-                            start = datetime.combine(used_on, dtime(12), LAGOS).astimezone(timezone.utc)
-                            set_status(a, new_status, MONTHS, delivered_on=start if new_status in COOLING else None)
-                            G.set_games(S, a, new_games)
-                            a.psn_id, a.note = (new_psn or "").strip()[:40], new_note or ""
-                            if (new_pw or new_key_raw) and not VAULT.ready:
-                                st.error("Add a SECRET_KEY first (see the Set up tab).")
-                            else:
-                                if new_pw:
-                                    a.password_enc = VAULT.lock(new_pw)
-                                    a.account_created_at = a.account_created_at or utcnow()
-                                if new_key_raw:
-                                    k2 = clean_totp(new_key_raw)
-                                    if k2:
-                                        a.totp_enc = VAULT.lock(k2)
-                                    else:
-                                        st.error("That 2 step key is not valid, so it was not saved.")
+                        with st.expander("Edit"):
+                            new_status = st.selectbox("Status", STATUSES, index=STATUSES.index(a.status),
+                                                      format_func=lambda s: ui.LABELS.get(s, s), key="one_status")
+                            used_on = st.date_input("Date it was sold",
+                                                    value=(aware(a.delivered_at) or utcnow()).astimezone(LAGOS).date(),
+                                                    help="For accounts sold before you started using this app. "
+                                                         "The timer counts from this date.")
+                            new_games = st.multiselect("Games", GAME_NAMES, default=acc_games.get(a.id, []),
+                                                       key=f"acc_games_{a.id}", accept_new_options=True,
+                                                       placeholder="Pick games, or type a new one")
+                            new_psn = st.text_input("Online ID", value=a.psn_id or "", key=f"acc_psn_{a.id}", max_chars=40)
+                            new_note = st.text_input("Note", value=a.note or "", key=f"acc_note_{a.id}")
+                            new_pw = st.text_input("Change password", type="password", placeholder="Leave empty to keep")
+                            new_key_raw = st.text_input("Change 2 step key", type="password", placeholder="Leave empty to keep")
+                            if st.button("Update", type="primary"):
+                                start = datetime.combine(used_on, dtime(12), LAGOS).astimezone(timezone.utc)
+                                set_status(a, new_status, MONTHS, delivered_on=start if new_status in COOLING else None)
+                                G.set_games(S, a, new_games)
+                                a.psn_id, a.note = (new_psn or "").strip()[:40], new_note or ""
+                                if (new_pw or new_key_raw) and not VAULT.ready:
+                                    st.error("Add a SECRET_KEY first (see the Set up tab).")
+                                else:
+                                    if new_pw:
+                                        a.password_enc = VAULT.lock(new_pw)
+                                        a.account_created_at = a.account_created_at or utcnow()
+                                    if new_key_raw:
+                                        k2 = clean_totp(new_key_raw)
+                                        if k2:
+                                            a.totp_enc = VAULT.lock(k2)
+                                        else:
+                                            st.error("That 2 step key is not valid, so it was not saved.")
+                                    S.commit()
+                                    advance(S)
+                                    st.rerun()
+                        with st.expander("Delete this email"):
+                            html('<div class="meta">Removes the email, its saved password and 2 step key, and the app\'s '
+                                 'copies of its mail. The emails stay in your inbox. This cannot be undone, '
+                                 'so download a backup first if you might need it.</div>')
+                            sure = st.checkbox(f"Yes, delete {a.email}", key=f"del_ok_{a.id}")
+                            if st.button("Delete", disabled=not sure, key=f"del_{a.id}"):
+                                S.query(Message).filter(Message.to_addr == a.email).delete(synchronize_session=False)
+                                G.forget_account(S, a.id)
+                                S.query(Sale).filter(Sale.address_id == a.id).update({Sale.address_id: None})
+                                S.delete(a)
                                 S.commit()
-                                advance(S)
+                                st.toast(f"Deleted {pick}.")
                                 st.rerun()
-                    with st.expander("Delete this email"):
-                        html('<div class="meta">Removes the email, its saved password and 2 step key, and the app\'s '
-                             'copies of its mail. The emails stay in your inbox. This cannot be undone, '
-                             'so download a backup first if you might need it.</div>')
-                        sure = st.checkbox(f"Yes, delete {a.email}", key=f"del_ok_{a.id}")
-                        if st.button("Delete", disabled=not sure, key=f"del_{a.id}"):
-                            S.query(Message).filter(Message.to_addr == a.email).delete(synchronize_session=False)
-                            G.forget_account(S, a.id)
-                            S.query(Sale).filter(Sale.address_id == a.id).update({Sale.address_id: None})
-                            S.delete(a)
-                            S.commit()
-                            st.toast(f"Deleted {pick}.")
-                            st.rerun()
-            with d2:
-                acc_sales = S.query(Sale).filter(Sale.address_id == a.id).order_by(Sale.sold_at.desc()).all()
-                if acc_sales:
-                    html('<div class="eyebrow">Sold</div>' + "".join(
-                        f'<div class="row"><span>{e(x.customer or "Unnamed")}'
-                        f'{" · " + e(x.phone) if x.phone else ""}</span>'
-                        f'<span class="r">{e(day(x.sold_at))}{" · ₦" + format(x.price, ",") if x.price else ""}</span></div>'
-                        for x in acc_sales))
-                    st.write("")
-                msgs = mail_for(pick, 50)
-                if not msgs:
-                    html('<div class="empty">No email for this address yet.</div>')
-                elif PHONE:
-                    message_list(msgs, f"addr_msgs_{a.id}")
-                else:
-                    sel = message_table(msgs, f"addr_msgs_{a.id}")
-                    if sel:
-                        message_view(sel)
+                with d2:
+                    acc_sales = S.query(Sale).filter(Sale.address_id == a.id).order_by(Sale.sold_at.desc()).all()
+                    if acc_sales:
+                        html('<div class="eyebrow">Sold</div>' + "".join(
+                            f'<div class="row"><span>{e(x.customer or "Unnamed")}'
+                            f'{" · " + e(x.phone) if x.phone else ""}</span>'
+                            f'<span class="r">{e(day(x.sold_at))}{" · ₦" + format(x.price, ",") if x.price else ""}</span></div>'
+                            for x in acc_sales))
+                        st.write("")
+                    msgs = mail_for(pick, 50)
+                    if not msgs:
+                        html('<div class="empty">No email for this address yet.</div>')
+                    elif PHONE:
+                        message_list(msgs, f"addr_msgs_{a.id}")
+                    else:
+                        sel = message_table(msgs, f"addr_msgs_{a.id}")
+                        if sel:
+                            message_view(sel)
 
 # ---------- sales ----------
 
 with tab_sales:
-    now_l = datetime.now(LAGOS)
-    periods = [("Today", now_l.replace(hour=0, minute=0, second=0, microsecond=0)),
-               ("This week", SL.week_start(now_l)),
-               ("This month", now_l.replace(day=1, hour=0, minute=0, second=0, microsecond=0)),
-               ("All time", datetime(2000, 1, 1, tzinfo=timezone.utc))]
-    cells = []
-    for name, since in periods:
-        n, naira = SL.totals(S, since)
-        cells.append(f'<span><b>{n:,}</b>sold {name.lower()} · ₦{naira:,}</span>')
-    html('<div class="stats" style="padding-top:6px">' + "".join(cells) + '</div>')
+    if showing(tab_sales):
+        now_l = datetime.now(LAGOS)
+        periods = [("Today", now_l.replace(hour=0, minute=0, second=0, microsecond=0)),
+                   ("This week", SL.week_start(now_l)),
+                   ("This month", now_l.replace(day=1, hour=0, minute=0, second=0, microsecond=0)),
+                   ("All time", datetime(2000, 1, 1, tzinfo=timezone.utc))]
+        cells = []
+        for name, since in periods:
+            n, naira = SL.totals(S, since)
+            cells.append(f'<span><b>{n:,}</b>sold {name.lower()} · ₦{naira:,}</span>')
+        html('<div class="stats" style="padding-top:6px">' + "".join(cells) + '</div>')
 
-    sq = st.text_input("Search sales", placeholder="Search customer, WhatsApp number or email",
-                       label_visibility="collapsed", key="sales_q").strip().lower()
-    query = S.query(Sale)
-    if sq:
-        like = f"%{sq}%"
-        conds = [func.lower(Sale.customer).like(like), Sale.email.like(like), func.lower(Sale.games).like(like)]
-        ph = SL.clean_phone(sq)
-        if len(ph) >= 4:
-            conds.append(Sale.phone.like(f"%{ph}%"))
-        from sqlalchemy import or_
-        query = query.filter(or_(*conds))
-    sales_rows = query.order_by(Sale.sold_at.desc()).limit(300).all()
+        sq = st.text_input("Search sales", placeholder="Search customer, WhatsApp number or email",
+                           label_visibility="collapsed", key="sales_q").strip().lower()
+        query = S.query(Sale)
+        if sq:
+            like = f"%{sq}%"
+            conds = [func.lower(Sale.customer).like(like), Sale.email.like(like), func.lower(Sale.games).like(like)]
+            ph = SL.clean_phone(sq)
+            if len(ph) >= 4:
+                conds.append(Sale.phone.like(f"%{ph}%"))
+            from sqlalchemy import or_
+            query = query.filter(or_(*conds))
+        sales_rows = query.order_by(Sale.sold_at.desc()).limit(300).all()
 
-    if not sales_rows:
-        html('<div class="empty">No sales yet. Add customer details when you press Mark delivered.</div>')
-    else:
-        if PHONE:
-            html("".join(
-                f'<div class="row" style="display:block"><div style="display:flex;justify-content:space-between">'
-                f'<b style="font-weight:600">{e(x.customer or "Unnamed")}</b>'
-                f'<span>{"₦" + format(x.price, ",") if x.price else ""}</span></div>'
-                f'<div class="meta">{e(local(x.sold_at, "%d %b"))}{" · " + e(x.phone) if x.phone else ""} · '
-                f'{e(x.games or "No games")}<br>{e(x.email)}</div></div>' for x in sales_rows[:50]))
-            editor_box = st.expander("Edit or remove sales")
+        if not sales_rows:
+            html('<div class="empty">No sales yet. Add customer details when you press Mark delivered.</div>')
         else:
-            editor_box = st.container()
-        with editor_box:
-            sdf = pd.DataFrame([{
-                "Remove": False, "id": x.id, "Date": local(x.sold_at, "%d %b %Y"), "Customer": x.customer,
-                "WhatsApp": x.phone, "Price (₦)": x.price, "Account": x.email.removesuffix("@" + DOMAIN),
-                "Games": x.games, "Note": x.note,
-            } for x in sales_rows])
-            sedit = st.data_editor(
-                sdf, hide_index=True, width="stretch", key="sales_editor",
-                disabled=["id", "Date", "Account", "Games"],
-                column_config={"id": None, "Remove": st.column_config.CheckboxColumn(" ", width=40),
-                               "Price (₦)": st.column_config.NumberColumn(min_value=0, step=500, format="localized")})
-            b1, b2, b3 = st.columns([1, 1.2, 3], vertical_alignment="center")
-            if b1.button("Save changes", type="primary", key="sales_save"):
-                by_id = {x.id: x for x in sales_rows}
-                for _, r in sedit.iterrows():
-                    x = by_id[int(r["id"])]
-                    x.customer = (r["Customer"] or "").strip()[:120]
-                    x.phone = SL.clean_phone(r["WhatsApp"])
-                    x.price = int(r["Price (₦)"] or 0)
-                    x.note = r["Note"] or ""
-                S.commit()
-                st.toast("Sales saved.")
-                st.rerun()
-            to_remove = [int(i) for i in sedit.loc[sedit["Remove"], "id"]]
-            if b2.button(f"Remove {len(to_remove)} sale(s)", disabled=not to_remove, key="sales_rm"):
-                S.query(Sale).filter(Sale.id.in_(to_remove)).delete(synchronize_session=False)
-                S.commit()
-                st.toast("Removed. The accounts themselves are unchanged.")
-                st.rerun()
-            csv = sdf.drop(columns=["Remove", "id"]).to_csv(index=False)
-            b3.download_button("Download as CSV", csv, file_name=f"sales-{now_l:%Y-%m-%d}.csv", mime="text/csv")
+            if PHONE:
+                html("".join(
+                    f'<div class="row" style="display:block"><div style="display:flex;justify-content:space-between">'
+                    f'<b style="font-weight:600">{e(x.customer or "Unnamed")}</b>'
+                    f'<span>{"₦" + format(x.price, ",") if x.price else ""}</span></div>'
+                    f'<div class="meta">{e(local(x.sold_at, "%d %b"))}{" · " + e(x.phone) if x.phone else ""} · '
+                    f'{e(x.games or "No games")}<br>{e(x.email)}</div></div>' for x in sales_rows[:50]))
+                editor_box = st.expander("Edit or remove sales")
+            else:
+                editor_box = st.container()
+            with editor_box:
+                sdf = pd.DataFrame([{
+                    "Remove": False, "id": x.id, "Date": local(x.sold_at, "%d %b %Y"), "Customer": x.customer,
+                    "WhatsApp": x.phone, "Price (₦)": x.price, "Account": x.email.removesuffix("@" + DOMAIN),
+                    "Games": x.games, "Note": x.note,
+                } for x in sales_rows])
+                sedit = st.data_editor(
+                    sdf, hide_index=True, width="stretch", key="sales_editor",
+                    disabled=["id", "Date", "Account", "Games"],
+                    column_config={"id": None, "Remove": st.column_config.CheckboxColumn(" ", width=40),
+                                   "Price (₦)": st.column_config.NumberColumn(min_value=0, step=500, format="localized")})
+                b1, b2, b3 = st.columns([1, 1.2, 3], vertical_alignment="center")
+                if b1.button("Save changes", type="primary", key="sales_save"):
+                    by_id = {x.id: x for x in sales_rows}
+                    for _, r in sedit.iterrows():
+                        x = by_id[int(r["id"])]
+                        x.customer = (r["Customer"] or "").strip()[:120]
+                        x.phone = SL.clean_phone(r["WhatsApp"])
+                        x.price = int(r["Price (₦)"] or 0)
+                        x.note = r["Note"] or ""
+                    S.commit()
+                    st.toast("Sales saved.")
+                    st.rerun()
+                to_remove = [int(i) for i in sedit.loc[sedit["Remove"], "id"]]
+                if b2.button(f"Remove {len(to_remove)} sale(s)", disabled=not to_remove, key="sales_rm"):
+                    S.query(Sale).filter(Sale.id.in_(to_remove)).delete(synchronize_session=False)
+                    S.commit()
+                    st.toast("Removed. The accounts themselves are unchanged.")
+                    st.rerun()
+                csv = sdf.drop(columns=["Remove", "id"]).to_csv(index=False)
+                b3.download_button("Download as CSV", csv, file_name=f"sales-{now_l:%Y-%m-%d}.csv", mime="text/csv")
 
-        st.write("")
-        html('<div class="eyebrow">Customers</div>')
-        cust = (S.query(Sale.customer, Sale.phone, func.count(Sale.id), func.coalesce(func.sum(Sale.price), 0),
-                        func.max(Sale.sold_at))
-                .filter((Sale.customer != "") | (Sale.phone != ""))
-                .group_by(Sale.customer, Sale.phone)
-                .order_by(func.count(Sale.id).desc(), func.max(Sale.sold_at).desc()).limit(50).all())
-        if cust:
-            st.dataframe(pd.DataFrame([{"Customer": c or "Unnamed", "WhatsApp": p, "Bought": n,
-                                        "Spent (₦)": int(t), "Last": local(l, "%d %b %Y")}
-                                       for c, p, n, t, l in cust]),
-                         hide_index=True, width="stretch",
-                         column_config={"Spent (₦)": st.column_config.NumberColumn(format="localized")})
-        else:
-            html('<div class="empty">Customers appear here once sales have a name or number.</div>')
+            st.write("")
+            html('<div class="eyebrow">Customers</div>')
+            cust = (S.query(Sale.customer, Sale.phone, func.count(Sale.id), func.coalesce(func.sum(Sale.price), 0),
+                            func.max(Sale.sold_at))
+                    .filter((Sale.customer != "") | (Sale.phone != ""))
+                    .group_by(Sale.customer, Sale.phone)
+                    .order_by(func.count(Sale.id).desc(), func.max(Sale.sold_at).desc()).limit(50).all())
+            if cust:
+                st.dataframe(pd.DataFrame([{"Customer": c or "Unnamed", "WhatsApp": p, "Bought": n,
+                                            "Spent (₦)": int(t), "Last": local(l, "%d %b %Y")}
+                                           for c, p, n, t, l in cust]),
+                             hide_index=True, width="stretch",
+                             column_config={"Spent (₦)": st.column_config.NumberColumn(format="localized")})
+            else:
+                html('<div class="empty">Customers appear here once sales have a name or number.</div>')
 
 # ---------- generate ----------
 
 with tab_gen:
-    g_left, g_right = st.columns([1, 1.2], gap="large")
-    with g_left:
-        with st.form("gen", border=True):
-            count = st.number_input("How many", min_value=1, max_value=2000, value=50)
-            gen_games = st.multiselect("Games", GAME_NAMES, accept_new_options=True,
-                                       placeholder="Games these accounts will hold (optional)")
-            prefix = st.text_input("Prefix", placeholder="fc26  (optional)")
-            length = st.selectbox("Random part", [8, 6],
-                                  format_func=lambda n: f"{n} characters" + (", recommended" if n == 8 else ""))
-            go = st.form_submit_button("Generate addresses", type="primary", width="stretch")
-        html(f'<div class="meta">Example: <span class="addr" style="font-size:13px">'
-             f'fc26k7m2x9qp@{e(DOMAIN)}</span></div>')
-    if go:
-        made = generate(S, count, DOMAIN, prefix, "", length)
-        new_ids = [i for (i,) in S.query(Address.id).filter(Address.email.in_(made))]
-        for name in gen_games:
-            G.add_to_game(S, G.get_or_create(S, name), new_ids)
-        S.commit()
-        st.session_state.last_batch = made
-        st.session_state.last_label = "; ".join(gen_games)
-        st.rerun()  # reload so the other tabs show the new batch
-    with g_right:
-        batch = st.session_state.get("last_batch")
-        if batch:
-            st.success(f"{len(batch)} addresses created. Set them up in the Set up tab.")
-            st.code("\n".join(batch), language=None)
-            csv = "email,games,status\n" + "\n".join(
-                f"{x},\"{st.session_state.get('last_label', '')}\",available" for x in batch)
-            st.download_button("Download CSV", csv, file_name="addresses.csv", mime="text/csv")
-        else:
-            html('<div class="empty">New addresses will be listed here, ready to copy.</div>')
+    if showing(tab_gen):
+        g_left, g_right = st.columns([1, 1.2], gap="large")
+        with g_left:
+            with st.form("gen", border=True):
+                count = st.number_input("How many", min_value=1, max_value=2000, value=50)
+                gen_games = st.multiselect("Games", GAME_NAMES, accept_new_options=True,
+                                           placeholder="Games these accounts will hold (optional)")
+                prefix = st.text_input("Prefix", placeholder="fc26  (optional)")
+                length = st.selectbox("Random part", [8, 6],
+                                      format_func=lambda n: f"{n} characters" + (", recommended" if n == 8 else ""))
+                go = st.form_submit_button("Generate addresses", type="primary", width="stretch")
+            html(f'<div class="meta">Example: <span class="addr" style="font-size:13px">'
+                 f'fc26k7m2x9qp@{e(DOMAIN)}</span></div>')
+        if go:
+            made = generate(S, count, DOMAIN, prefix, "", length)
+            new_ids = [i for (i,) in S.query(Address.id).filter(Address.email.in_(made))]
+            for name in gen_games:
+                G.add_to_game(S, G.get_or_create(S, name), new_ids)
+            S.commit()
+            st.session_state.last_batch = made
+            st.session_state.last_label = "; ".join(gen_games)
+            st.rerun()  # reload so the other tabs show the new batch
+        with g_right:
+            batch = st.session_state.get("last_batch")
+            if batch:
+                st.success(f"{len(batch)} addresses created. Set them up in the Set up tab.")
+                st.code("\n".join(batch), language=None)
+                csv = "email,games,status\n" + "\n".join(
+                    f"{x},\"{st.session_state.get('last_label', '')}\",available" for x in batch)
+                st.download_button("Download CSV", csv, file_name="addresses.csv", mime="text/csv")
+            else:
+                html('<div class="empty">New addresses will be listed here, ready to copy.</div>')
 
 # ---------- storage ----------
 
@@ -1174,84 +1190,86 @@ def _mark_backup():
 
 
 with tab_store:
-    shared = other_tables(S)
-    if shared:
-        st.warning("This database also holds another app's tables (" + ", ".join(shared[:6])
-                   + (", ..." if len(shared) > 6 else "") + "). Give Moski Mail its own Neon database "
-                   "so the two apps cannot affect each other, then restore a backup into it.")
-    k_left, k_right = st.columns([1, 1], gap="large")
-    with k_left:
-        html('<div class="eyebrow">Download a backup</div>')
-        with st.container(border=True):
-            html('<div class="meta">One locked file with every account, password and 2 step key. '
-                 'It opens with the password you choose here, even if the app or SECRET_KEY is lost. '
-                 'Keep it in Google Drive or on your laptop, and download a fresh one every week.</div>')
-            bpw = st.text_input("Backup password", type="password", key="bk_pw",
-                                placeholder="At least 10 characters. Write it down.")
-            if st.button("Prepare backup", type="primary"):
-                if not VAULT.ready and S.query(Address).filter(Address.password_enc != "").count():
-                    st.error("Add the SECRET_KEY first, so saved passwords can be read into the backup.")
-                else:
+    if showing(tab_store):
+        shared = other_tables(S)
+        if shared:
+            st.warning("This database also holds another app's tables (" + ", ".join(shared[:6])
+                       + (", ..." if len(shared) > 6 else "") + "). Give Moski Mail its own Neon database "
+                       "so the two apps cannot affect each other, then restore a backup into it.")
+        k_left, k_right = st.columns([1, 1], gap="large")
+        with k_left:
+            html('<div class="eyebrow">Download a backup</div>')
+            with st.container(border=True):
+                html('<div class="meta">One locked file with every account, password and 2 step key. '
+                     'It opens with the password you choose here, even if the app or SECRET_KEY is lost. '
+                     'Keep it in Google Drive or on your laptop, and download a fresh one every week.</div>')
+                bpw = st.text_input("Backup password", type="password", key="bk_pw",
+                                    placeholder="At least 10 characters. Write it down.")
+                if st.button("Prepare backup", type="primary"):
+                    if not VAULT.ready and S.query(Address).filter(Address.password_enc != "").count():
+                        st.error("Add the SECRET_KEY first, so saved passwords can be read into the backup.")
+                    else:
+                        try:
+                            st.session_state.bk_file = make_backup(S, VAULT, bpw)
+                        except BackupError as ex:
+                            st.error(str(ex))
+                if st.session_state.get("bk_file"):
+                    st.download_button("Download backup file", st.session_state.bk_file, type="primary",
+                                       file_name=f"moski-mail-backup-{datetime.now(LAGOS):%Y-%m-%d}.mbk",
+                                       mime="application/octet-stream", on_click=_mark_backup)
+                html(f'<div class="meta" style="margin-top:6px">Last backup: '
+                     f'{e(local(datetime.fromtimestamp(last_backup, timezone.utc))) if last_backup else "never"}</div>')
+        with k_right:
+            html('<div class="eyebrow">Restore from a backup</div>')
+            with st.container(border=True):
+                up = st.file_uploader("Backup file", type=["mbk"], label_visibility="collapsed")
+                rpw = st.text_input("Password for this backup", type="password", key="rs_pw")
+                mode = st.radio("If an account already exists", ["Keep what is in the app", "Replace it with the backup"],
+                                horizontal=False)
+                if st.button("Restore", disabled=up is None):
                     try:
-                        st.session_state.bk_file = make_backup(S, VAULT, bpw)
+                        data = read_backup(up.getvalue(), rpw)
+                        added, updated, skipped = restore(S, VAULT, data, overwrite=mode.startswith("Replace"))
+                        st.session_state.pop("key_check", None)
+                        st.success(f"Restored. {added} added, {updated} replaced, {skipped} kept as they were.")
                     except BackupError as ex:
                         st.error(str(ex))
-            if st.session_state.get("bk_file"):
-                st.download_button("Download backup file", st.session_state.bk_file, type="primary",
-                                   file_name=f"moski-mail-backup-{datetime.now(LAGOS):%Y-%m-%d}.mbk",
-                                   mime="application/octet-stream", on_click=_mark_backup)
-            html(f'<div class="meta" style="margin-top:6px">Last backup: '
-                 f'{e(local(datetime.fromtimestamp(last_backup, timezone.utc))) if last_backup else "never"}</div>')
-    with k_right:
-        html('<div class="eyebrow">Restore from a backup</div>')
-        with st.container(border=True):
-            up = st.file_uploader("Backup file", type=["mbk"], label_visibility="collapsed")
-            rpw = st.text_input("Password for this backup", type="password", key="rs_pw")
-            mode = st.radio("If an account already exists", ["Keep what is in the app", "Replace it with the backup"],
-                            horizontal=False)
-            if st.button("Restore", disabled=up is None):
-                try:
-                    data = read_backup(up.getvalue(), rpw)
-                    added, updated, skipped = restore(S, VAULT, data, overwrite=mode.startswith("Replace"))
-                    st.success(f"Restored. {added} added, {updated} replaced, {skipped} kept as they were.")
-                except BackupError as ex:
-                    st.error(str(ex))
 
-    st.write("")
-    n_msgs = S.query(func.count(Message.id)).scalar()
-    n_addr = S.query(func.count(Address.id)).scalar()
-    size = storage_info(S)
-    s_left, s_right = st.columns([1, 1], gap="large")
-    with s_left:
-        html('<div class="eyebrow">Database</div>')
-        with st.container(border=True):
-            rows_html = (f'<div class="row"><span>Saved emails</span><span>{n_msgs:,}</span></div>'
-                         f'<div class="row"><span>Addresses</span><span>{n_addr:,}</span></div>')
-            if size is not None:
-                rows_html += f'<div class="row"><span>Size</span><span>{size / 1024 ** 2:.1f} MB of 1,024 MB</span></div>'
-            html(rows_html)
-            if size is not None:
-                html(ui.bar(size / FREE_DB_BYTES))
-                if n_msgs:
-                    room = max(FREE_DB_BYTES - size, 0) / (size / n_msgs)
-                    html(f'<div class="meta" style="margin-top:8px">Room for about {int(room):,} more emails '
-                         'at your current average. Another app on the same Neon project shares this space.</div>')
-        html('<div class="meta" style="margin-top:10px">The app keeps a copy of each email\'s text and code. '
-             f'The original always stays in your Private Email inbox. Email copies, passwords and 2 step keys are '
-             f'stored encrypted{f", and copies older than {RETENTION_DAYS} days are removed automatically" if RETENTION_DAYS else ""}.</div>')
-    with s_right:
-        html('<div class="eyebrow">Clean up</div>')
-        with st.container(border=True):
-            keep_days = st.number_input("Delete copies older than (days)", min_value=7, value=14, step=1)
-            keep_codes = st.checkbox("Keep emails that contain a code", value=True)
-            old_q = S.query(Message).filter(Message.received_at < utcnow() - timedelta(days=int(keep_days)))
-            if keep_codes:
-                old_q = old_q.filter(Message.code == "")
-            n_old = old_q.count()
-            html(f'<div class="meta">{n_old:,} copies match. Your inbox is not touched.</div>')
-            st.write("")
-            if st.button(f"Delete {n_old:,} copies", disabled=n_old == 0):
-                old_q.delete(synchronize_session=False)
-                S.commit()
-                st.toast(f"Deleted {n_old:,} copies.")
-                st.rerun()
+        st.write("")
+        n_msgs = S.query(func.count(Message.id)).scalar()
+        n_addr = S.query(func.count(Address.id)).scalar()
+        size = storage_info(S)
+        s_left, s_right = st.columns([1, 1], gap="large")
+        with s_left:
+            html('<div class="eyebrow">Database</div>')
+            with st.container(border=True):
+                rows_html = (f'<div class="row"><span>Saved emails</span><span>{n_msgs:,}</span></div>'
+                             f'<div class="row"><span>Addresses</span><span>{n_addr:,}</span></div>')
+                if size is not None:
+                    rows_html += f'<div class="row"><span>Size</span><span>{size / 1024 ** 2:.1f} MB of 1,024 MB</span></div>'
+                html(rows_html)
+                if size is not None:
+                    html(ui.bar(size / FREE_DB_BYTES))
+                    if n_msgs:
+                        room = max(FREE_DB_BYTES - size, 0) / (size / n_msgs)
+                        html(f'<div class="meta" style="margin-top:8px">Room for about {int(room):,} more emails '
+                             'at your current average. Another app on the same Neon project shares this space.</div>')
+            html('<div class="meta" style="margin-top:10px">The app keeps a copy of each email\'s text and code. '
+                 f'The original always stays in your Private Email inbox. Email copies, passwords and 2 step keys are '
+                 f'stored encrypted{f", and copies older than {RETENTION_DAYS} days are removed automatically" if RETENTION_DAYS else ""}.</div>')
+        with s_right:
+            html('<div class="eyebrow">Clean up</div>')
+            with st.container(border=True):
+                keep_days = st.number_input("Delete copies older than (days)", min_value=7, value=14, step=1)
+                keep_codes = st.checkbox("Keep emails that contain a code", value=True)
+                old_q = S.query(Message).filter(Message.received_at < utcnow() - timedelta(days=int(keep_days)))
+                if keep_codes:
+                    old_q = old_q.filter(Message.code == "")
+                n_old = old_q.count()
+                html(f'<div class="meta">{n_old:,} copies match. Your inbox is not touched.</div>')
+                st.write("")
+                if st.button(f"Delete {n_old:,} copies", disabled=n_old == 0):
+                    old_q.delete(synchronize_session=False)
+                    S.commit()
+                    st.toast(f"Deleted {n_old:,} copies.")
+                    st.rerun()

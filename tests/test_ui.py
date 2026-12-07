@@ -11,7 +11,7 @@ APP = os.path.join(os.path.dirname(__file__), "..", "app.py")
 def make():
     d = tempfile.mkdtemp()
     os.environ.update(APP_PASSWORD="pw", DATABASE_URL=f"sqlite:///{d}/t.db", MAIL_DOMAIN="moskiventures.org",
-                      SECRET_KEY=new_key())
+                      SECRET_KEY=new_key(), EAGER_TABS="1")
     os.environ.pop("IMAP_PASSWORD", None)
     return AppTest.from_file(APP, default_timeout=30)
 
@@ -151,6 +151,8 @@ def test_changed_secret_key_shows_a_warning():
     at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
     _seed_ready([("k@moskiventures.org", [])])
     os.environ["SECRET_KEY"] = new_key()  # someone swapped the key
+    at.session_state["key_check"] = None
+    del at.session_state["key_check"]
     at.run()
     assert any("cannot be opened" in e.value for e in at.error)
 
@@ -191,3 +193,15 @@ def test_phone_layout_runs_everywhere():
     assert not at.exception, at.exception
     [b for b in at.button if b.label == "Open"][0].click(); at.run()
     assert not at.exception, at.exception
+
+
+
+def test_only_the_open_tab_is_built():
+    at = make()
+    os.environ["EAGER_TABS"] = "0"
+    at.run()
+    at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
+    assert not at.exception, at.exception
+    labels = [b.label for b in at.button]
+    assert "Generate addresses" not in labels   # Generate tab is closed, so not built
+    assert not any(t.key == "bk_pw" for t in at.text_input)  # nor Backup
