@@ -1573,7 +1573,10 @@ def gauth_import():
         for en in r["entries"]:
             entries.setdefault(en["secret"], en)
     if no_qr:
-        st.warning("No QR code found in: " + ", ".join(no_qr) + ". Take the screenshot again with the whole QR code visible.")
+        st.warning("No QR code found in: " + ", ".join(no_qr) + ". If these came through WhatsApp, it shrinks pictures: "
+                   "send them as a Document instead (attach, Document, pick the screenshot), or AirDrop them. On the "
+                   "export screen, tick fewer accounts at a time (5 or so) so each QR code is less crowded. A photo "
+                   "of the screen taken with another phone also works if it is sharp and straight on.")
     if batches:
         size = max(b[1] for b in batches)
         missing = [str(i + 1) for i in range(size) if i not in {b[0] for b in batches}]
