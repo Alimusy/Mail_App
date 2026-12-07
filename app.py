@@ -16,7 +16,8 @@ from core.backup import BackupError, make_backup, read_backup, restore
 from sqlalchemy import select
 
 from core import games as G
-from core.db import (STATUSES, Address, Message, encrypt_old_messages, get_meta, key_check, make_session_factory,
+from core import sales as SL
+from core.db import (STATUSES, Address, Message, Sale, encrypt_old_messages, get_meta, key_check, make_session_factory,
                      other_tables, purge_old_messages,
                      migrate, set_meta, storage_info, utcnow)
 from core.gen import generate
@@ -51,7 +52,7 @@ DATABASE_URL = cfg("DATABASE_URL") or ("sqlite:///mails.db" if cfg("ALLOW_LOCAL_
 RETENTION_DAYS = int(cfg("EMAIL_RETENTION_DAYS", "30") or 0)
 IDLE_MINUTES = int(cfg("IDLE_MINUTES", "30") or 30)
 MONTHS = int(cfg("COOLDOWN_MONTHS", "6") or 6)
-SCHEMA_VERSION = 4  # bump whenever columns are added, so a cached connection is rebuilt
+SCHEMA_VERSION = 5  # bump whenever columns are added, so a cached connection is rebuilt
 
 try:
     VAULT = Vault(cfg("SECRET_KEY"))
@@ -340,9 +341,6 @@ html(f'''<div class="stats">
   <span><b>{mails_today:,}</b>{"email" if mails_today == 1 else "emails"} today</span>
 </div>''')
 
-tab_today, tab_games, tab_setup, tab_mail, tab_acc, tab_gen, tab_store = st.tabs(
-    ["Today", "Games", "Set up", "Inbox", "Accounts", "Generate", "Backup"])
-
 GAMES = G.all_games(S)
 GAME_NAMES = [g.name for g in GAMES]
 GAME_BY_NAME = {g.name: g for g in GAMES}
@@ -368,6 +366,23 @@ def pick_ready(query, wanted, exact):
     return (rows[0] if rows else None), len(rows)
 
 
+def deliver_form(acc, key, gnames):
+    """Customer details (all optional) and the Mark delivered button."""
+    with st.expander("Customer details (optional)", expanded=False):
+        c1, c2 = st.columns(2)
+        cust = c1.text_input("Customer", key=f"cust_{key}_{acc.id}", placeholder="Name")
+        phone = c2.text_input("WhatsApp", key=f"phone_{key}_{acc.id}", placeholder="0803...")
+        c3, c4 = st.columns(2)
+        price = c3.text_input("Price (₦)", key=f"price_{key}_{acc.id}", placeholder="15000")
+        note = c4.text_input("Note", key=f"note_{key}_{acc.id}", placeholder="Optional")
+    if st.button("Mark delivered", type="primary", key=f"deliver_{key}_{acc.id}"):
+        SL.record_sale(S, acc, gnames, cust, phone, SL.parse_price(price), note)
+        set_status(acc, "delivered", MONTHS)
+        S.commit()
+        st.toast(f"{acc.email} delivered{' to ' + cust if cust else ''}. Cooldown ends {day(acc.cool_until)}.")
+        st.rerun()
+
+
 def sell_card(base_query, key, wanted=(), exact=False, empty_text="No accounts ready."):
     nxt, n = pick_ready(base_query, wanted, exact)
     if not nxt:
@@ -385,11 +400,66 @@ def sell_card(base_query, key, wanted=(), exact=False, empty_text="No accounts r
          f'{"<br><b>Online ID</b> " + e(nxt.psn_id) if nxt.psn_id else ""}'
          f'<br>{n:,} matching account{"" if n == 1 else "s"} ready. Send the details, then mark it.</div>')
     st.write("")
-    if st.button("Mark delivered", type="primary", key=f"deliver_{key}"):
-        set_status(nxt, "delivered", MONTHS)
-        S.commit()
-        st.toast(f"{nxt.email} delivered. Cooldown ends {day(nxt.cool_until)}.")
-        st.rerun()
+    deliver_form(nxt, key, gnames)
+
+def account_state(a):
+    if a.status == "available":
+        return "Ready" if a.account_created_at else "To set up"
+    return ui.LABELS.get(a.status, a.status)
+
+
+# ---------- quick find ----------
+
+qf = st.text_input("Find", key="quick_find", label_visibility="collapsed",
+                   placeholder="Find an account: email, Online ID, customer name or WhatsApp number")
+if qf.strip():
+    hits = SL.find_accounts(S, qf)
+    if not hits:
+        html('<div class="empty" style="padding:6px 0 14px">No account matches that.</div>')
+    else:
+        ids = [a.id for a in hits]
+        hit_games = G.games_by_account(S, ids)
+        hit_sales = SL.last_sale_for(S, ids)
+        for i, a in enumerate(hits):
+            gn = hit_games.get(a.id, [])
+            with st.expander(f"`{a.email}`   ·   {account_state(a)}   ·   {games_text(gn)}", expanded=(i == 0)):
+                q1, q2 = st.columns([1, 1], gap="large")
+                with q1:
+                    pw = VAULT.unlock(a.password_enc)
+                    if pw:
+                        if st.toggle("Show password", key=f"qf_pw_{a.id}"):
+                            st.code(pw, language=None)
+                    k = VAULT.unlock(a.totp_enc)
+                    if k and (i == 0 or st.toggle("Show 2 step code", key=f"qf_2fa_{a.id}")):
+                        live_totp(k, "2 step code")
+                    latest = (S.query(Message).filter(Message.to_addr == a.email, Message.code != "")
+                              .order_by(Message.received_at.desc()).first())
+                    if latest:
+                        html(f'<div class="eyebrow" style="margin-top:10px">Latest code from Sony · '
+                             f'{e(short(latest.received_at))}</div>')
+                        st.code(latest.code, language=None)
+                with q2:
+                    sale = hit_sales.get(a.id)
+                    html(f'<div style="margin-bottom:6px">{pill(a.status)}</div>'
+                         f'<div class="meta"><b>Games</b> {e(games_text(gn))}'
+                         + (f'<br><b>Online ID</b> {e(a.psn_id)}' if a.psn_id else "")
+                         + (f'<br><b>Free after</b> {e(day(a.cool_until))}' if a.cool_until else "")
+                         + (f'<br><b>Sold to</b> {e(sale.customer or "unnamed")}'
+                            f'{" · " + e(sale.phone) if sale.phone else ""} on {e(day(sale.sold_at))}'
+                            f'{" for ₦" + format(sale.price, ",") if sale.price else ""}' if sale else "")
+                         + '</div>')
+                    st.write("")
+                    if a.status == "available" and a.account_created_at:
+                        deliver_form(a, "qf", gn)
+                    elif a.status == "pending_deactivation":
+                        if st.button("Deactivated on PSN, make it ready", key=f"qf_done_{a.id}"):
+                            set_status(a, "available", MONTHS)
+                            S.commit()
+                            st.rerun()
+    st.write("")
+
+tab_today, tab_games, tab_setup, tab_mail, tab_acc, tab_sales, tab_gen, tab_store = st.tabs(
+    ["Today", "Games", "Set up", "Inbox", "Accounts", "Sales", "Generate", "Backup"])
 
 # ---------- today ----------
 
@@ -893,11 +963,20 @@ with tab_acc:
                         if st.button("Delete", disabled=not sure, key=f"del_{a.id}"):
                             S.query(Message).filter(Message.to_addr == a.email).delete(synchronize_session=False)
                             G.forget_account(S, a.id)
+                            S.query(Sale).filter(Sale.address_id == a.id).update({Sale.address_id: None})
                             S.delete(a)
                             S.commit()
                             st.toast(f"Deleted {pick}.")
                             st.rerun()
             with d2:
+                acc_sales = S.query(Sale).filter(Sale.address_id == a.id).order_by(Sale.sold_at.desc()).all()
+                if acc_sales:
+                    html('<div class="eyebrow">Sold</div>' + "".join(
+                        f'<div class="row"><span>{e(x.customer or "Unnamed")}'
+                        f'{" · " + e(x.phone) if x.phone else ""}</span>'
+                        f'<span class="r">{e(day(x.sold_at))}{" · ₦" + format(x.price, ",") if x.price else ""}</span></div>'
+                        for x in acc_sales))
+                    st.write("")
                 msgs = mail_for(pick, 50)
                 if not msgs:
                     html('<div class="empty">No email for this address yet.</div>')
@@ -905,6 +984,83 @@ with tab_acc:
                     sel = message_table(msgs, f"addr_msgs_{a.id}")
                     if sel:
                         message_view(sel)
+
+# ---------- sales ----------
+
+with tab_sales:
+    now_l = datetime.now(LAGOS)
+    periods = [("Today", now_l.replace(hour=0, minute=0, second=0, microsecond=0)),
+               ("This week", SL.week_start(now_l)),
+               ("This month", now_l.replace(day=1, hour=0, minute=0, second=0, microsecond=0)),
+               ("All time", datetime(2000, 1, 1, tzinfo=timezone.utc))]
+    cells = []
+    for name, since in periods:
+        n, naira = SL.totals(S, since)
+        cells.append(f'<span><b>{n:,}</b>sold {name.lower()} · ₦{naira:,}</span>')
+    html('<div class="stats" style="padding-top:6px">' + "".join(cells) + '</div>')
+
+    sq = st.text_input("Search sales", placeholder="Search customer, WhatsApp number or email",
+                       label_visibility="collapsed", key="sales_q").strip().lower()
+    query = S.query(Sale)
+    if sq:
+        like = f"%{sq}%"
+        conds = [func.lower(Sale.customer).like(like), Sale.email.like(like), func.lower(Sale.games).like(like)]
+        ph = SL.clean_phone(sq)
+        if len(ph) >= 4:
+            conds.append(Sale.phone.like(f"%{ph}%"))
+        from sqlalchemy import or_
+        query = query.filter(or_(*conds))
+    sales_rows = query.order_by(Sale.sold_at.desc()).limit(300).all()
+
+    if not sales_rows:
+        html('<div class="empty">No sales yet. Add customer details when you press Mark delivered.</div>')
+    else:
+        sdf = pd.DataFrame([{
+            "Remove": False, "id": x.id, "Date": local(x.sold_at, "%d %b %Y"), "Customer": x.customer,
+            "WhatsApp": x.phone, "Price (₦)": x.price, "Account": x.email.removesuffix("@" + DOMAIN),
+            "Games": x.games, "Note": x.note,
+        } for x in sales_rows])
+        sedit = st.data_editor(
+            sdf, hide_index=True, width="stretch", key="sales_editor",
+            disabled=["id", "Date", "Account", "Games"],
+            column_config={"id": None, "Remove": st.column_config.CheckboxColumn(" ", width=40),
+                           "Price (₦)": st.column_config.NumberColumn(min_value=0, step=500, format="localized")})
+        b1, b2, b3 = st.columns([1, 1.2, 3], vertical_alignment="center")
+        if b1.button("Save changes", type="primary", key="sales_save"):
+            by_id = {x.id: x for x in sales_rows}
+            for _, r in sedit.iterrows():
+                x = by_id[int(r["id"])]
+                x.customer = (r["Customer"] or "").strip()[:120]
+                x.phone = SL.clean_phone(r["WhatsApp"])
+                x.price = int(r["Price (₦)"] or 0)
+                x.note = r["Note"] or ""
+            S.commit()
+            st.toast("Sales saved.")
+            st.rerun()
+        to_remove = [int(i) for i in sedit.loc[sedit["Remove"], "id"]]
+        if b2.button(f"Remove {len(to_remove)} sale(s)", disabled=not to_remove, key="sales_rm"):
+            S.query(Sale).filter(Sale.id.in_(to_remove)).delete(synchronize_session=False)
+            S.commit()
+            st.toast("Removed. The accounts themselves are unchanged.")
+            st.rerun()
+        csv = sdf.drop(columns=["Remove", "id"]).to_csv(index=False)
+        b3.download_button("Download as CSV", csv, file_name=f"sales-{now_l:%Y-%m-%d}.csv", mime="text/csv")
+
+        st.write("")
+        html('<div class="eyebrow">Customers</div>')
+        cust = (S.query(Sale.customer, Sale.phone, func.count(Sale.id), func.coalesce(func.sum(Sale.price), 0),
+                        func.max(Sale.sold_at))
+                .filter((Sale.customer != "") | (Sale.phone != ""))
+                .group_by(Sale.customer, Sale.phone)
+                .order_by(func.count(Sale.id).desc(), func.max(Sale.sold_at).desc()).limit(50).all())
+        if cust:
+            st.dataframe(pd.DataFrame([{"Customer": c or "Unnamed", "WhatsApp": p, "Bought": n,
+                                        "Spent (₦)": int(t), "Last": local(l, "%d %b %Y")}
+                                       for c, p, n, t, l in cust]),
+                         hide_index=True, width="stretch",
+                         column_config={"Spent (₦)": st.column_config.NumberColumn(format="localized")})
+        else:
+            html('<div class="empty">Customers appear here once sales have a name or number.</div>')
 
 # ---------- generate ----------
 

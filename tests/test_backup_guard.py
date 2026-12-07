@@ -79,3 +79,16 @@ def test_backup_keeps_games():
     restore(s2, v2, read_backup(blob, "long backup pw"))
     a = s2.query(Address).filter_by(email="a@x.org").one()
     assert games_by_account(s2)[a.id] == ["FC 26", "GTA V"]
+
+
+def test_backup_keeps_sales_without_duplicates():
+    from core.db import Sale
+    from core.sales import record_sale
+    v1, s1 = Vault(new_key()), session(); seed(s1, v1)
+    record_sale(s1, s1.query(Address).filter_by(email="a@x.org").one(), ["FC 26"], "Tobi", "0803", 15000); s1.commit()
+    blob = make_backup(s1, v1, "long backup pw")
+    v2, s2 = Vault(new_key()), session()
+    data = read_backup(blob, "long backup pw")
+    restore(s2, v2, data); restore(s2, v2, data)  # twice: no duplicate sales
+    x = s2.query(Sale).one()
+    assert (x.customer, x.price, x.address_id) == ("Tobi", 15000, s2.query(Address).filter_by(email="a@x.org").one().id)

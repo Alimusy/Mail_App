@@ -153,3 +153,24 @@ def test_changed_secret_key_shows_a_warning():
     os.environ["SECRET_KEY"] = new_key()  # someone swapped the key
     at.run()
     assert any("cannot be opened" in e.value for e in at.error)
+
+
+def test_deliver_with_customer_then_find_and_sales_tab():
+    at = make().run()
+    at.text_input[0].set_value("pw"); btn(at, "Sign in").click(); at.run()
+    _seed_ready([("sellme@moskiventures.org", ["FC 26"])])
+    at.run()
+    at.text_input(key=[t.key for t in at.text_input if t.key and t.key.startswith("cust_today_")][0]).set_value("Tobi")
+    at.text_input(key=[t.key for t in at.text_input if t.key and t.key.startswith("phone_today_")][0]).set_value("0803 555 1234")
+    at.text_input(key=[t.key for t in at.text_input if t.key and t.key.startswith("price_today_")][0]).set_value("₦15,000")
+    at.run()
+    [b for b in at.button if b.key and b.key.startswith("deliver_today_")][0].click(); at.run()
+    assert not at.exception, at.exception
+    from core.db import Sale
+    s = db(); x = s.query(Sale).one(); s.close()
+    assert (x.customer, x.phone, x.price, x.games) == ("Tobi", "08035551234", 15000, "FC 26")
+    assert count("delivered") == 1
+
+    at.text_input(key="quick_find").set_value("555 12"); at.run()
+    assert not at.exception, at.exception
+    assert any("sellme@moskiventures.org" in ex.label for ex in at.expander)

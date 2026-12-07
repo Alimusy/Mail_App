@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from .accounts import Vault
-from .db import Address
+from .db import Address, Sale
 from . import games as G
 
 ITERATIONS = 390_000
@@ -40,7 +40,11 @@ def make_backup(session, vault: Vault, password: str) -> bytes:
         r["totp"] = vault.unlock(a.totp_enc)
         r["games"] = gba.get(a.id, [])
         rows.append(r)
-    payload = json.dumps({"made": datetime.now(timezone.utc).isoformat(), "accounts": rows}).encode()
+    sales = [{"email": x.email, "games": x.games, "customer": x.customer, "phone": x.phone, "price": x.price,
+              "note": x.note, "sold_at": x.sold_at.isoformat() if x.sold_at else None}
+             for x in session.query(Sale).order_by(Sale.id).all()]
+    payload = json.dumps({"made": datetime.now(timezone.utc).isoformat(), "accounts": rows,
+                          "sales": sales}).encode()
     salt = os.urandom(16)
     token = Fernet(_key(password, salt, ITERATIONS)).encrypt(payload)
     return json.dumps({"app": "moski-mail", "v": 1, "iter": ITERATIONS,
@@ -91,4 +95,22 @@ def restore(session, vault: Vault, data: dict, overwrite: bool = False) -> tuple
         if r.get("games") is not None:
             G.set_games(session, a, r["games"])
     session.commit()
+    _restore_sales(session, data.get("sales", []))
     return added, updated, skipped
+
+
+def _restore_sales(session, sales):
+    """Add sales the database does not have yet (matched on account email and time of sale)."""
+    have = {(x.email, x.sold_at.replace(tzinfo=None).isoformat(timespec="seconds") if x.sold_at else None)
+            for x in session.query(Sale)}
+    ids = dict(session.query(Address.email, Address.id).all())
+    for r in sales:
+        when = datetime.fromisoformat(r["sold_at"]) if r.get("sold_at") else None
+        key = (r.get("email", ""), when.replace(tzinfo=None).isoformat(timespec="seconds") if when else None)
+        if key in have:
+            continue
+        session.add(Sale(address_id=ids.get(r.get("email")), email=r.get("email", ""), games=r.get("games", ""),
+                         customer=r.get("customer", ""), phone=r.get("phone", ""), price=int(r.get("price") or 0),
+                         note=r.get("note", ""), sold_at=when))
+        have.add(key)
+    session.commit()

@@ -44,6 +44,20 @@ class AccountGame(Base):
     game_id = Column(Integer, ForeignKey("games.id", ondelete="CASCADE"), primary_key=True, index=True)
 
 
+class Sale(Base):
+    """One account handed to one customer."""
+    __tablename__ = "sales"
+    id = Column(Integer, primary_key=True)
+    address_id = Column(Integer, ForeignKey("addresses.id", ondelete="SET NULL"), nullable=True, index=True)
+    email = Column(String(255), default="", index=True)   # kept even if the account is deleted later
+    games = Column(String(400), default="")                 # what the account held when sold
+    customer = Column(String(120), default="", index=True)
+    phone = Column(String(40), default="", index=True)
+    price = Column(Integer, default=0)                      # naira
+    note = Column(Text, default="")
+    sold_at = Column(DateTime(timezone=True), default=utcnow, index=True)
+
+
 class Message(Base):
     __tablename__ = "messages"
     __table_args__ = (UniqueConstraint("msgkey", name="uq_msgkey"),)
@@ -118,7 +132,7 @@ def storage_info(session):
     return session.execute(text("SELECT pg_database_size(current_database())")).scalar()
 
 
-OUR_TABLES = {"addresses", "messages", "meta", "games", "account_games"}
+OUR_TABLES = {"addresses", "messages", "meta", "games", "account_games", "sales"}
 
 
 def other_tables(session):

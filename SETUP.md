@@ -56,3 +56,7 @@ Tag each account with its games (in Set up, Generate, Accounts, or many at once 
 Games tab, Bundles: accounts grouped by their exact set of games. These folders are made automatically.
 Games tab, Single games: one folder per game, with every account that includes it. Renaming a folder to an existing name merges them.
 Today: pick what the customer wants, and optionally "Exactly these games", to get the next matching account.
+
+Quick find and sales
+The search bar above the tabs finds an account by email, Online ID, customer name or WhatsApp number, and shows its password, live 2 step code, latest Sony code and who bought it.
+When you press Mark delivered, open "Customer details" to record the name, WhatsApp number and price. The Sales tab shows totals for today, this week, this month and all time, every sale (editable), each customer's purchases, and a CSV download. Sales are included in backups.
