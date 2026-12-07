@@ -76,7 +76,7 @@ Keys from Google Authenticator
 Add tab, "From Google Authenticator": in Authenticator, menu, Transfer accounts, Export accounts, pick the PlayStation accounts, screenshot every QR code, upload them all. Keys are matched to accounts by the email in their name. "Code now" should match Authenticator, which proves the key was read right. Accounts with a key show a live 2 step code that never runs out. Delete the screenshots afterwards.
 
 Dates for imported accounts
-Accounts sent on WhatsApp are due for deactivation, so the WhatsApp import brings them in as "Deactivate", due on the date of the message (the sale is set 6 months before it). Set a row to Ready if it is already deactivated. After you deactivate and press Done (or "Mark all done" for a batch), the account is ready to sell, and the next sale starts a new 6 months.
+Your brother sends accounts on WhatsApp when they are due for deactivation, and you send them back in the same chat once deactivated. The WhatsApp import reads the chat in order and asks which name is you. An account he sent that you have not sent back comes in as "Deactivate", due on the day he sent it. An account you sent back comes in as "Ready". If an account went round more than once, only the latest round counts. Your reply needs the email in it; if you only wrote "done", set the State in the table yourself. After you deactivate and press Done (or "Mark all done" for a batch), the account is ready to sell, and the next sale starts a new 6 months.
 The Google Authenticator import only adds keys; it never changes dates or states.
 
 Backup codes, then Authenticator

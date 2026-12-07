@@ -56,3 +56,30 @@ def test_message_dates_are_kept():
     assert rows[0]["sent_at"].strftime("%Y-%m-%d %H:%M") == "2026-12-25 21:05"
     rows = pair(messages("[03/07/26, 08:15:00] Bro: r@x.org gw pw2\n"))
     assert rows[0]["sent_at"].strftime("%Y-%m-%d") == "2026-07-03"
+
+
+LOOP = """[01/06/2026, 10:00:00] Bro: a1@imalias.com gw passA
+[01/06/2026, 10:00:10] Bro: ‎<attached: 001-PHOTO.jpg>
+[01/06/2026, 10:05:00] Bro: b2@imalias.com gt passB
+[01/06/2026, 10:05:10] Bro: ‎<attached: 002-PHOTO.jpg>
+[02/06/2026, 18:00:00] Me: a1@imalias.com gw passA
+[02/06/2026, 18:00:05] Me: done
+[05/12/2026, 09:00:00] Bro: a1@imalias.com gw passA
+[05/12/2026, 09:00:10] Bro: ‎<attached: 003-PHOTO.jpg>
+[06/12/2026, 09:00:00] Bro: c3@imalias.com mk11 passC
+[06/12/2026, 20:00:00] Me: c3@imalias.com mk11 passC
+"""
+
+
+def test_sent_back_accounts_are_ready_and_latest_round_counts():
+    from core.whatsapp import guess_me, merge
+    rows = pair(messages(LOOP))
+    assert guess_me(rows) == "Me"
+    got = {r["email"]: r for r in merge(rows, "Me")}
+    assert len(got) == 3
+    assert got["a1@imalias.com"]["state"] == "Deactivate"  # sent again in December, not back yet
+    assert got["a1@imalias.com"]["due_at"].strftime("%Y-%m-%d") == "2026-12-05"
+    assert got["a1@imalias.com"]["image"] == "003-PHOTO.jpg"
+    assert got["b2@imalias.com"]["state"] == "Deactivate"
+    assert got["c3@imalias.com"]["state"] == "Ready"
+    assert got["c3@imalias.com"]["returned_at"].strftime("%Y-%m-%d") == "2026-12-06"

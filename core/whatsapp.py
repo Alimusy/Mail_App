@@ -86,9 +86,52 @@ def pair(msgs: list[dict]) -> list[dict]:
             for a in accs:
                 a["image"] = None
                 a["sent_at"] = msg.get("sent_at")
+                a["sender"] = msg.get("sender", "")
                 rows.append(a)
                 waiting.append(a)
     return rows
+
+
+def senders(rows: list[dict]) -> list[str]:
+    """Names that sent account messages, the one who sent the most screenshots first."""
+    shots, seen = {}, []
+    for r in rows:
+        if r.get("sender") not in seen:
+            seen.append(r.get("sender"))
+        shots[r.get("sender")] = shots.get(r.get("sender"), 0) + (1 if r.get("image") else 0)
+    return sorted(seen, key=lambda n: -shots[n])
+
+
+def guess_me(rows: list[dict]):
+    """The person who sends accounts back usually sends fewer screenshots than the one who sends them in."""
+    names = senders(rows)
+    return names[-1] if len(names) > 1 else None
+
+
+def merge(rows: list[dict], me=None) -> list[dict]:
+    """One row per email, following the chat in order.
+
+    Your brother sends an account when it is due for deactivation. You deactivate it and send it back in the same
+    chat. So an account whose last message is from you is done (Ready), and one whose last message is from him is
+    still waiting (Deactivate), due on the day he sent it. Accounts can go round this loop many times."""
+    out = {}
+    for r in rows:
+        cur = out.get(r["email"])
+        if me and r.get("sender") == me:
+            if cur:
+                cur["returned_at"] = r.get("sent_at")
+            else:
+                out[r["email"]] = {**r, "due_at": None, "returned_at": r.get("sent_at")}
+            continue
+        new = {**r, "due_at": r.get("sent_at"), "returned_at": None}
+        if cur:
+            for k in ("image", "password", "games_raw"):
+                if not new.get(k) and cur.get(k):
+                    new[k] = cur[k]
+        out[r["email"]] = new
+    for r in out.values():
+        r["state"] = "Ready" if r["returned_at"] else "Deactivate"
+    return list(out.values())
 
 
 def read_export(data: bytes) -> tuple[list[dict], dict]:
@@ -114,6 +157,7 @@ def read_pasted(text: str, screenshots: list[bytes]) -> tuple[list[dict], dict]:
     images = {}
     for row in rows:
         row["sent_at"] = None
+        row["sender"] = ""
     for i, (row, img) in enumerate(zip(rows, screenshots)):
         name = f"screenshot {i + 1}"
         row["image"] = name

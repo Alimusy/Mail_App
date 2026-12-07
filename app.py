@@ -1464,6 +1464,13 @@ def whatsapp_import():
                 bar.progress((i + 1) / len(pending), text=f"Read {i + 1} of {len(pending)}")
             st.rerun()
 
+    names = WA.senders(rows)
+    me = None
+    if len(names) > 1:
+        guess = WA.guess_me(rows)
+        me = st.selectbox("Which name in this chat is you?", names, index=names.index(guess), key="wa_me",
+                          help="Accounts you sent back in the chat are counted as deactivated.")
+    rows = WA.merge(rows, me)
     existing = {x for (x,) in S.query(Address.email)}
     table = []
     for r in rows:
@@ -1487,27 +1494,29 @@ def whatsapp_import():
             if unsure:
                 check.append("check " + ", ".join(unsure))
         table.append({"Import": r["email"] not in existing, "Email": r["email"],
-                      "Sent on": local(r["sent_at"], "%d %b %Y") if r.get("sent_at") else "",
+                      "Due on": local(r["due_at"], "%d %b %Y") if r.get("due_at") else "",
+                      "Sent back": local(r["returned_at"], "%d %b %Y") if r.get("returned_at") else "",
                       "Games": ", ".join(r["games"]) if r["games"] else "", "Password": r["password"],
                       "Backup codes": " ".join(codes), "Check": "; ".join(check) or "looks good",
-                      "State": "Deactivate", "Sold on": ""})
+                      "State": r["state"], "Sold on": ""})
     html(f'<div class="eyebrow" style="margin-top:14px">{len(rows)} accounts found</div>')
     edited = st.data_editor(
         pd.DataFrame(table), hide_index=True, width="stretch", key=f"wa_table_{n}",
-        disabled=["Email", "Sent on", "Check"],
+        disabled=["Email", "Due on", "Sent back", "Check"],
         column_config={"Import": st.column_config.CheckboxColumn(width=60),
                        "State": st.column_config.SelectboxColumn(options=["Ready", "Sold", "Deactivate"], width="small"),
                        "Sold on": st.column_config.TextColumn(help="For sold accounts, e.g. 15/09/2026"),
                        "Check": st.column_config.TextColumn(width="large")})
-    html('<div class="meta">Accounts sent on WhatsApp are due for deactivation, so they come in as <b>Deactivate</b>, '
-         'with the message date as the day they became due. Set a row to <b>Ready</b> if you already deactivated it. '
-         'Fix anything flagged in Check right in the table: codes, games (separate with commas), password or state. '
+    html('<div class="meta">The chat is read in order. An account he sent and you have not sent back yet comes in as '
+         '<b>Deactivate</b>, due on the day he sent it. An account you sent back comes in as <b>Ready</b>. If an '
+         'account went round more than once, only the latest round counts. This works when your reply has the email '
+         'in it; if you only replied "done", set the State yourself. Fix anything flagged in Check right in the table: codes, games (separate with commas), password or state. '
          'Untick a row to skip it.</div>')
     chosen = edited[edited["Import"]]
     if st.button(f"Import {len(chosen)} account(s)", type="primary", disabled=chosen.empty):
         done, problems = 0, []
         taken = {x for (x,) in S.query(Address.email)}
-        sent = {r["email"]: r.get("sent_at") for r in rows}
+        sent = {r["email"]: r.get("due_at") for r in rows}
         for _, r in chosen.iterrows():
             row = IM.check_row({"email": r["Email"], "password": r["Password"], "games": r["Games"].replace(",", ";"),
                                 "status": {"Ready": "ready", "Sold": "sold"}.get(r["State"], "deactivate"),
