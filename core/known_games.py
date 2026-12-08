@@ -113,3 +113,8 @@ KNOWN.update({norm(k): name for name, keys in _BROTHER.items() for k in keys})
 KNOWN.update(TYPOS)
 # Joining words people put between games: "god of war ragnarok and mortal kombat 1"
 JOINERS = {"and": "", "plus": ""}
+
+
+def all_names() -> list[str]:
+    """Every single game name the app knows, for pickers."""
+    return sorted({n for n in KNOWN.values() if ";" not in n}, key=str.lower)

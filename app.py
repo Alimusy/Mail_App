@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
-from sqlalchemy import func
+from sqlalchemy import false, func
 
 from core import ui
 from core import guard
@@ -394,7 +394,9 @@ GAME_BY_NAME = {g.name: g for g in GAMES}
 
 def ids_with_games(names):
     """Select of account ids that hold every one of these games."""
-    sub = G.having_all(S, [GAME_BY_NAME[n].id for n in names if n in GAME_BY_NAME])
+    if any(n not in GAME_BY_NAME for n in names):  # a game no account has yet: nothing can match
+        return select(Address.id).where(false())
+    sub = G.having_all(S, [GAME_BY_NAME[n].id for n in names])
     return select(sub.c.address_id)
 
 
@@ -603,8 +605,11 @@ with tab_today:
         with left:
             html('<div class="eyebrow">Next account to sell</div>')
             with st.container(border=True):
-                wanted = st.multiselect("Customer wants", GAME_NAMES, key="sell_games",
-                                        placeholder="Customer wants... (any game)")
+                from core.known_games import all_names
+                have = {SH.norm(g) for g in GAME_NAMES}
+                pick_from = GAME_NAMES + [g for g in all_names() if SH.norm(g) not in have]
+                wanted = st.multiselect("Customer wants", pick_from, key="sell_games", accept_new_options=True,
+                                        placeholder="Customer wants... type a game, e.g. GTA V")
                 exact = st.toggle("Exactly these games, nothing extra", key="sell_exact") if wanted else False
                 nq = S.query(Address).filter(Address.status == "available", IS_SET_UP)
                 if wanted:
