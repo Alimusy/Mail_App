@@ -31,10 +31,10 @@ def split(raw: str, mapping: dict, game_names=()) -> tuple[list[str], str]:
     pieces = dict(mapping)
     same = {}  # an existing folder like "FC 26" wins over the app's own name for that game
     for g in game_names:
-        if norm(g) in KNOWN:
+        if norm(g) in KNOWN and ";" not in KNOWN[norm(g)]:
             same[KNOWN[norm(g)]] = g
     for k, v in KNOWN.items():  # full names and misspellings the app already knows
-        pieces.setdefault(k, same.get(v, v))
+        pieces.setdefault(k, ";".join(same.get(x, x) for x in v.split(";")))
     for k, v in JOINERS.items():
         pieces.setdefault(k, v)
     for g in game_names:  # full game names also count, so 'FC 26' works without a code

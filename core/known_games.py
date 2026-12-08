@@ -84,7 +84,32 @@ TYPOS = {
     "fccfc26": "EA Sports FC 26",
 }
 
+# Your brother's own short codes, explained on 7 Dec 2026. "All" and the special packs stay as labels: he
+# knows what is in them. Codes typed in the app's Game codes table still win over these.
+_BROTHER = {
+    "GTA V": ["gt"],
+    "God of War": ["gw"],
+    "All": ["all"],
+    "Need for Speed Payback": ["nfs"],
+    "Mortal Kombat X": ["mkx"],
+    "Mortal Kombat XL": ["mkl", "mxl"],  # typos seen in the chat: gtmkl, gtmxl, allmxl
+    "Call of Duty Cold War": ["cod"],
+    "Assassin's Creed Valhalla": ["ass", "assval"],
+    "Watch Dogs Legion": ["watl", "wat"],
+    "Special Pack": ["specialpack", "specialpackage", "special"],
+    "Special Pack 2": ["specialpack2"],
+    "Special Pack 3": ["specialpack3"],
+    "Special Pack 4": ["specialpack4"],
+    "Special Pack 5": ["specialpack5"],
+    "Special Pack 6": ["specialpack6"],
+    "Special Pack 7": ["specialpack7"],
+    "GTA V;Mortal Kombat 11": ["fgtmk11"],
+    "EA Sports FC 24;Mortal Kombat 11": ["fc2411"],
+    "EA Sports FC 26": ["fccfc26"],
+}
+
 KNOWN = {norm(k): name for name, keys in _NAMES.items() for k in keys}
+KNOWN.update({norm(k): name for name, keys in _BROTHER.items() for k in keys})
 KNOWN.update(TYPOS)
 # Joining words people put between games: "god of war ragnarok and mortal kombat 1"
 JOINERS = {"and": "", "plus": ""}

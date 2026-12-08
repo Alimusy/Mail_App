@@ -403,13 +403,29 @@ def games_text(names):
 
 
 def pick_ready(query, wanted, exact):
-    """First ready account matching the wanted games, plus how many match."""
+    """Best ready account for the wanted games, plus how many match.
+
+    The one with the fewest extra games comes first, so an account loaded with games is not given away when a
+    smaller one does the job. Among equals, the one set up longest ago goes first."""
     rows = query.order_by(Address.account_created_at).limit(3000).all()
-    if wanted and exact:
+    if wanted:
         gba = G.games_by_account(S, [a.id for a in rows])
         want = {w.lower() for w in wanted}
-        rows = [a for a in rows if {n.lower() for n in gba.get(a.id, [])} == want]
+        if exact:
+            rows = [a for a in rows if {n.lower() for n in gba.get(a.id, [])} == want]
+        rows.sort(key=lambda a: len(gba.get(a.id, [])))  # stable, so the older one wins a tie
     return (rows[0] if rows else None), len(rows)
+
+
+def next_free(wanted):
+    """When no account with these games is ready: the soonest one to come back, and how many are on the way."""
+    q = S.query(Address).filter(Address.status.in_(["delivered", "cooling", "pending_deactivation"]),
+                                Address.id.in_(ids_with_games(wanted)))
+    rows = q.all()
+    due = [a for a in rows if a.status == "pending_deactivation"]
+    cooling = sorted((a for a in rows if a.status != "pending_deactivation"),
+                     key=lambda a: aware(a.cool_until) or utcnow())
+    return due, cooling
 
 
 def switch_to_authenticator(acc, key):
@@ -595,6 +611,19 @@ with tab_today:
                     nq = nq.filter(Address.id.in_(ids_with_games(wanted)))
                 sell_card(nq, "today", wanted, exact,
                           "No ready account has these games." if wanted else "No accounts ready. Set some up in the Set up tab.")
+                if wanted and not pick_ready(nq, wanted, exact)[0]:
+                    due, cooling = next_free(wanted)
+                    if due:
+                        html(f'<div class="meta" style="margin-top:6px"><b>{len(due)}</b> with these games '
+                             f'{"is" if len(due) == 1 else "are"} waiting to be deactivated: '
+                             + ", ".join(f"<code>{e(a.email)}</code>" for a in due[:3])
+                             + '. Deactivate one and it is ready to sell.</div>')
+                    if cooling:
+                        html(f'<div class="meta" style="margin-top:6px">Next one back: <code>{e(cooling[0].email)}</code> '
+                             f'on {e(day(cooling[0].cool_until))}'
+                             + (f', and {len(cooling) - 1} more after it' if len(cooling) > 1 else '') + '.</div>')
+                    if not due and not cooling:
+                        html('<div class="meta" style="margin-top:6px">No account has these games at all yet.</div>')
 
             html('<div class="eyebrow" style="margin-top:22px">Recent codes from Sony</div>')
             codes = (S.query(Message).filter(Message.code != "")

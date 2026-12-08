@@ -40,3 +40,10 @@ def test_business_codes_are_built_in():
     assert split("codassvalwatl", {})[0] == ["Call of Duty Cold War", "Assassin's Creed Valhalla", "Watch Dogs Legion"]
     assert split("specialpack3", {}) == (["Special Pack 3"], "")
     assert split("fc26gtmk11nfs", {})[1] == ""
+
+
+def test_brothers_codes_are_built_in():
+    assert split("gwmkxlnfs", {}) == (["God of War", "Mortal Kombat XL", "Need for Speed Payback"], "")
+    assert split("allmk11", {}) == (["All", "Mortal Kombat 11"], "")
+    assert split("codassvalwatl", {})[0] == ["Call of Duty Cold War", "Assassin's Creed Valhalla", "Watch Dogs Legion"]
+    assert split("gt", {"gt": "Ghost of Tsushima"}) == (["Ghost of Tsushima"], "")  # the app table still wins
