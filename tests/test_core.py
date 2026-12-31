@@ -123,3 +123,32 @@ def test_mail_to_the_mailbox_itself_is_not_an_address():
     FakeIMAP.mailboxes = {"INBOX": {1: raw(BOX, mid="<self>")}}
     assert sync(S, "h", BOX, "pw", DOMAIN, ("INBOX",), conn_factory=FakeIMAP) == 1
     assert S.query(Address).count() == 0
+
+
+def test_sync_restarts_when_mailbox_replaced_with_same_validity():
+    from core.imap_sync import _sync_folder
+    from core.db import set_meta, get_meta
+
+    class FakeConn:
+        def __init__(self, uids): self.uids = uids
+        def select(self, *a, **k): return "OK", [b"1"]
+        def response(self, name): return name, [b"777"]
+        def uid(self, cmd, *args):
+            if cmd == "search":
+                rng = args[-1].split()[1]
+                lo = int(rng.split(":")[0])
+                hit = [u for u in self.uids if u >= lo] or [max(self.uids)]
+                return "OK", [" ".join(map(str, hit)).encode()]
+            raw = (b"From: Sony <noreply@sony.com>\r\nTo: abc@moskiventures.org\r\nSubject: Code\r\n"
+                   b"Message-ID: <m" + args[0].encode() + b"@x>\r\n\r\nYour code is 123456\r\n")
+            return "OK", [(b"1", raw)]
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from core.db import Base
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    with Session(eng) as s:
+        set_meta(s, "uidvalidity:INBOX", "777"); set_meta(s, "lastuid:INBOX", "950"); s.commit()
+        n = _sync_folder(FakeConn([1, 2]), s, "INBOX", "moskiventures.org", "inbox@moskiventures.org")
+        assert n == 2 and get_meta(s, "lastuid:INBOX") == "2"

@@ -28,7 +28,15 @@ def _sync_folder(conn, s, folder, domain, mailbox, lock=None) -> int:
     typ, data = conn.uid("search", None, f"UID {last + 1}:*")
     if typ != "OK":
         return 0
-    uids = sorted(int(u) for u in (data[0] or b"").split() if int(u) > last)
+    found = [int(u) for u in (data[0] or b"").split()]
+    if last and found and max(found) < last:
+        # The mailbox was replaced (for example a new plan) and numbers restarted lower, while the
+        # server kept the same UIDVALIDITY. Start this folder again so nothing new is skipped.
+        set_meta(s, lkey, "0")
+        last = 0
+        typ, data = conn.uid("search", None, "UID 1:*")
+        found = [int(u) for u in (data[0] or b"").split()] if typ == "OK" else []
+    uids = sorted(u for u in found if u > last)
     if not uids:
         return 0
     if last == 0 and len(uids) > FIRST_SYNC_CAP:
